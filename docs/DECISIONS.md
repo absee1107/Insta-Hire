@@ -25,3 +25,15 @@ Record architectural choices, deviations from defaults, and build assumptions he
 - **Status:** Accepted
 - **Decision:** Use `SecretStr` for sensitive settings (`api_key`, `gemini_api_key`, `search_api_key`, `smtp_pass`) in `backend/app/config.py`, and expose `app.main:app` via `__getattr__` backed by `create_app()`.
 - **Reason:** Prevents accidental secret logging in `str(settings)` or tracebacks while keeping `uvicorn app.main:app` working and allowing `pytest` fixtures to pass isolated `Settings` instances without triggering global `API_KEY` validation at import time.
+
+## ADR-005: ReportLab for ATS-Safe PDF Generation
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** Selected ReportLab (`reportlab==4.2.5`) over WeasyPrint for rendering tailored resume, cover letter, and Profile Cover Sheet PDFs.
+- **Reason:** Zero OS/Pango/Cairo system library dependencies (aligns with Section 10.9), producing clean single-column ATS-readable PDFs inside slim Docker images and Windows environments alike.
+
+## ADR-006: Browser `sessionStorage` for Single-User `X-API-Key`
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** Frontend reads `X-API-Key` from `sessionStorage` entered via the UI modal rather than baking `VITE_API_KEY` into the frontend bundle.
+- **Reason:** Guarantees no backend secrets are ever embedded into static client JS assets while allowing authenticated file downloads (`Tracker.xlsx`, `/api/v1/files/{id}`) via `fetch` blob URLs.

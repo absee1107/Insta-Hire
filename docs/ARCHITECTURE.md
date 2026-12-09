@@ -1,26 +1,28 @@
 # JobPilot Architecture
 
-> Living document — updated as each build step in Section 10.13 is implemented.
+## Stack
 
-## Target Stack
+- **Frontend:** React 18, Vite, TypeScript, React Router, TanStack Query, Tailwind CSS, TanStack Table, Recharts
+- **Backend:** Python 3.11+, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Alembic
+- **Database:** SQLite (`WAL` mode, `foreign_keys=ON`, `busy_timeout=5000`) — single writer container
+- **AI:** Google Gemini (`google-genai` SDK) with deterministic ledger-backed offline fallback
+- **Documents & Export:** `python-docx`, ReportLab (ATS-safe single-column PDFs), `openpyxl` (6-sheet `Tracker.xlsx`)
+- **Mail:** `EmailProvider` abstraction (`GmailEmailProvider`, `ImapSmtpEmailProvider`, `LocalDraftEmailProvider`)
 
-- **Frontend:** React 18 + Vite + TypeScript + Tailwind CSS + TanStack Query/Table + Recharts
-- **Backend:** Python 3.11+ + FastAPI + Uvicorn + Pydantic v2 + SQLAlchemy 2.x + Alembic
-- **Database:** SQLite (`WAL` mode, `foreign_keys=ON`, `busy_timeout=5000`)
-- **AI:** Google Gemini (`google-genai` SDK)
-- **Documents & Export:** `python-docx`, PDF generator, `openpyxl`
-- **Containers:** Docker + Docker Compose (single writer container for SQLite)
+## Pipeline Architecture (Phases 0–10)
 
-## Implemented Components
+`backend/app/agent/orchestrator.py` coordinates 11 phase modules under `backend/app/agent/phases/`:
+0. `preflight.py` — DB run lock (`run_locks`), folder setup, active `FactsLedger` load, mailbox check
+1. `sync_replies.py` — inbound reply/bounce classification, `06_Replies/` archive, `REPLY_DRAFT` (never auto-sent), 7-day `FOLLOW_UP` drafts
+2. `search.py` — India query matrix across `SearchProvider`, 24h -> 3-day fallback, filtering & DB dedupe
+3. `score.py` — `WebFetcher` (`robots.txt`-compliant) + 0–100 rubric (`40` skills, `25` seniority, `15` domain, `10` location, `10` quality, penalties)
+4. `contacts.py` — `(a)` JD email -> `(b)` official site -> `(c)` 2-example pattern -> `(d)` generic mailbox -> portal fallback
+5–8. `tailor.py`, `cover.py`, `email.py`, `artifacts.py` — tailored DOCX/PDF resume (`validate_claims_against_ledger` enforced), cover letter, 1-page Profile Cover Sheet, `.eml`/`.txt`, `05_Notes.md`, and gated `AUTO_SEND` (`G1`–`G8`)
+9. `tracker.py` — `SkillGap` aggregation + SQLite-derived `Tracker.xlsx` export
+10. `report.py` — 8-section morning report saved to `Run_Logs/{YYYY-MM-DD}_run_log.md` and `runs.report_md`, releasing the DB lock
 
-### Step 1 — Repository Root
-- `.gitignore`, `.gitattributes`, `.editorconfig`, `.env.example`, `.pre-commit-config.yaml`, `Makefile`, `README.md`, `CHANGELOG.md`, `docs/`
+## Audit & Integrity Guarantees
 
-### Step 2 — Backend Skeleton, Config, DB, Alembic & Health
-- `backend/pyproject.toml` — pinned runtime/dev dependencies and `pytest`/`ruff`/`mypy` config
-- `backend/app/config.py` — `pydantic-settings` `Settings` with fail-fast `API_KEY`/`DATABASE_URL` validation and `masked_summary()`
-- `backend/app/db.py` — SQLAlchemy 2.x engine with SQLite `WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `TimestampMixin`, and `check_db_health()`
-- `backend/app/utils/` — `time_ist.py` (UTC storage, IST display), `hashing.py` (SHA-256 + `job_dedupe_key`), `paths.py` (filename sanitizer, `_v2` versioning, path-traversal guard), `logging.py` (JSON logger with `run_id`/`job_id` context + rotating file log)
-- `backend/app/api/deps.py` & `backend/app/api/health.py` — `X-API-Key` auth guard (`verify_api_key`) and unauthenticated `GET /api/v1/health`
-- `backend/app/main.py` — `create_app()` FastAPI factory, restricted CORS, uniform `{code, message, details}` error handlers
-- `backend/alembic/` — Alembic environment (`render_as_batch=True`) and `0001_baseline` migration
+- Every update to `applications`, `emails`, `contacts`, or `jobs` triggers the SQLAlchemy `before_flush` hook (`app/repositories/audit.py`) writing immutable `change_log` rows.
+- Hard deletes on core entities raise `ValueError`.
+- Every file download passes `resolve_under_base(DATA_DIR, ...)` to prevent path traversal.

@@ -1,0 +1,46 @@
+# Single SQLite file => run exactly ONE writer container for the DB.
+services:
+  backend:
+    build: ./backend
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./secrets:/app/secrets:ro
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+
+  scheduler:
+    build: ./backend
+    profiles: ["scheduler"]
+    command: ["python", "/app/scripts/run_agent.py", "--daily"]
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./secrets:/app/secrets:ro
+      - ./scripts:/app/scripts:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped

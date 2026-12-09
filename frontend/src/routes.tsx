@@ -1,0 +1,26 @@
+import { Route, Routes } from "react-router-dom";
+import { ApplicationDetail } from "./pages/ApplicationDetail";
+import { Applications } from "./pages/Applications";
+import { ApprovalQueue } from "./pages/ApprovalQueue";
+import { Dashboard } from "./pages/Dashboard";
+import { Jobs } from "./pages/Jobs";
+import { Replies } from "./pages/Replies";
+import { Resumes } from "./pages/Resumes";
+import { RunHistory } from "./pages/RunHistory";
+import { Settings } from "./pages/Settings";
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/" element={<Dashboard />} />
+      <Route path="/jobs" element={<Jobs />} />
+      <Route path="/applications" element={<Applications />} />
+      <Route path="/applications/:id" element={<ApplicationDetail />} />
+      <Route path="/approval-queue" element={<ApprovalQueue />} />
+      <Route path="/replies" element={<Replies />} />
+      <Route path="/resumes" element={<Resumes />} />
+      <Route path="/runs" element={<RunHistory />} />
+      <Route path="/settings" element={<Settings />} />
+    </Routes>
+  );
+}
