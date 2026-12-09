@@ -71,7 +71,10 @@ def create_db_engine(database_url: str) -> Engine:
 
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:
-    """Build a sessionmaker bound to the provided engine."""
+    """Build a sessionmaker bound to the provided engine and enable audit hooks."""
+    from app.repositories.audit import register_audit_hooks
+
+    register_audit_hooks()
     return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 

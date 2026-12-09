@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app.config import get_settings
 from app.db import Base, create_db_engine
+import app.models  # noqa: F401 - register ORM tables with Base.metadata
 
 config = context.config
 
