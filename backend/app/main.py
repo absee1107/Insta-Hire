@@ -10,9 +10,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.applications import router as applications_router
+from app.api.emails import emails_router, files_router, replies_router
 from app.api.health import router as health_router
 from app.api.jobs import router as jobs_router
 from app.api.resumes import router as resumes_router
+from app.api.runs import router as runs_router
+from app.api.settings import router as settings_router
+from app.api.stats import exports_router, stats_router
 from app.config import Settings, get_settings
 from app.db import create_db_engine, create_session_factory
 from app.schemas.common import ErrorResponse
@@ -101,8 +106,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     _register_exception_handlers(application)
     application.include_router(health_router, prefix="/api/v1")
-    application.include_router(jobs_router, prefix="/api/v1")
     application.include_router(resumes_router, prefix="/api/v1")
+    application.include_router(jobs_router, prefix="/api/v1")
+    application.include_router(applications_router, prefix="/api/v1")
+    application.include_router(emails_router, prefix="/api/v1")
+    application.include_router(replies_router, prefix="/api/v1")
+    application.include_router(files_router, prefix="/api/v1")
+    application.include_router(runs_router, prefix="/api/v1")
+    application.include_router(settings_router, prefix="/api/v1")
+    application.include_router(stats_router, prefix="/api/v1")
+    application.include_router(exports_router, prefix="/api/v1")
 
     return application
 
