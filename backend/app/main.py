@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.health import router as health_router
+from app.api.jobs import router as jobs_router
 from app.api.resumes import router as resumes_router
 from app.config import Settings, get_settings
 from app.db import create_db_engine, create_session_factory
@@ -100,6 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     _register_exception_handlers(application)
     application.include_router(health_router, prefix="/api/v1")
+    application.include_router(jobs_router, prefix="/api/v1")
     application.include_router(resumes_router, prefix="/api/v1")
 
     return application
