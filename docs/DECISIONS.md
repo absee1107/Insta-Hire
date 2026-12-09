@@ -19,3 +19,9 @@ Record architectural choices, deviations from defaults, and build assumptions he
 - **Status:** Noted
 - **Context:** Local Windows environment currently has Git 2.56, Node.js v24.23.0, npm 11.21.3, and Docker 29.9.2 on PATH. `make` is not installed natively, and `python` currently resolves only to the Windows Store App Execution Alias (`WindowsApps\python.exe`).
 - **Decision:** Keep standard `Makefile` targets per blueprint; for Windows local development and verification, Python 3.11+ (e.g., local `.venv` or Docker) will be needed starting in Step 2.
+
+## ADR-004: FastAPI `create_app` Factory with Lazy `app` Attribute & SecretStr Config
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** Use `SecretStr` for sensitive settings (`api_key`, `gemini_api_key`, `search_api_key`, `smtp_pass`) in `backend/app/config.py`, and expose `app.main:app` via `__getattr__` backed by `create_app()`.
+- **Reason:** Prevents accidental secret logging in `str(settings)` or tracebacks while keeping `uvicorn app.main:app` working and allowing `pytest` fixtures to pass isolated `Settings` instances without triggering global `API_KEY` validation at import time.
