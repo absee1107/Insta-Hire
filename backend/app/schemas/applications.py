@@ -60,6 +60,11 @@ class ApplicationListItem(BaseModel):
     follow_up_due: str | None
     folder_path: str
     remarks: str
+    needs_manual_review: bool = False
+    negotiation_flag: str = ""
+    ats_score: float | None = None
+    resume_variant: str | None = None
+    workflow_stage: str = "Discovered"
     updated_at: str
 
 
@@ -73,6 +78,13 @@ class ApplicationDetailRead(ApplicationListItem):
     documents: list[DocumentRead]
     emails: list[EmailRead]
     timeline: list[ChangeLogRead]
+    tailoring_diff: dict[str, Any] = {}
+    interview_prep: dict[str, Any] = {}
+    company_brief: dict[str, Any] = {}
+    salary_benchmark: dict[str, Any] = {}
+    ats_reports: list[dict[str, Any]] = []
+    critiques: list[dict[str, Any]] = []
+    negotiation_prep: dict[str, Any] = {}
 
 
 class ApplicationPatchRequest(BaseModel):
@@ -80,6 +92,7 @@ class ApplicationPatchRequest(BaseModel):
     portal_apply: PortalApplyStatus | None = None
     remarks: str | None = None
     follow_up_due: str | None = None
+    offer_amount: float | None = None
     reason: str = "Updated by candidate"
 
 

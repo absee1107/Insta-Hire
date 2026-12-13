@@ -19,7 +19,19 @@ from app.services.resume_parser import (
 from app.utils.hashing import sha256_text
 from app.utils.paths import non_overwriting_path
 
-_METRIC_TOKEN_RE = re.compile(r"\b\d+(?:\.\d+)?(?:%|x)\b", re.IGNORECASE)
+_METRIC_TOKEN_RE = re.compile(r"\b\d+(?:\.\d+)?(?:%|x\b)", re.IGNORECASE)
+
+ABBREVIATION_ALIASES: dict[str, set[str]] = {
+    "genai": {"genai", "generative ai"},
+    "generative ai": {"genai", "generative ai"},
+    "gcp": {"gcp", "google cloud", "google cloud platform"},
+    "google cloud": {"gcp", "google cloud", "google cloud platform"},
+    "google cloud platform": {"gcp", "google cloud", "google cloud platform"},
+    "azure": {"azure", "microsoft azure"},
+    "microsoft azure": {"azure", "microsoft azure"},
+    "aws": {"aws", "amazon web services"},
+    "amazon web services": {"aws", "amazon web services"},
+}
 
 
 def ledger_material_hash(ledger: dict[str, Any]) -> str:
@@ -116,7 +128,16 @@ def validate_claims_against_ledger(
         pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(term.lower())}(?![A-Za-z0-9])")
         if pattern.search(lowered):
             t_low = term.lower()
-            if t_low not in allowed_terms and not pattern.search(raw_ledger_text):
+            aliases = ABBREVIATION_ALIASES.get(t_low, {t_low})
+            supported = any(
+                alias in allowed_terms
+                or re.search(
+                    rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])",
+                    raw_ledger_text,
+                )
+                for alias in aliases
+            )
+            if not supported:
                 unverified.append(f"Unverified skill/tool claim: {term}")
 
     for metric in _METRIC_TOKEN_RE.findall(text):

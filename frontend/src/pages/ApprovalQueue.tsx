@@ -106,6 +106,7 @@ export function ApprovalQueue() {
                   <div className="flex items-center gap-2">
                     <FitScoreBar score={app.fit_score} />
                     <StatusBadge value={app.contact_confidence || "NONE"} />
+                    {app.needs_manual_review && <StatusBadge value="NEEDS_MANUAL_REVIEW" />}
                   </div>
                 </div>
 

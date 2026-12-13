@@ -1,3 +1,67 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  /* Primary Brand Colors */
+  --brand-primary: #6c5ce7;
+  --brand-hover: #5a4bcc;
+  --brand-light: #a29bfe;
+  --brand-bg: #f3f0ff;
+
+  /* Accent & Status Colors */
+  --accent-cyan: #00cec9;
+  --accent-orange: #ff7675;
+  --accent-yellow: #fdcb6e;
+  --accent-green: #55efc4;
+
+  /* Neutrals */
+  --text-main: #2d3436;
+  --text-muted: #636e72;
+  --card-bg: #ffffff;
+  --border-color: #e2e8f0;
+
+  /* Shadows & Radii */
+  --shadow-sm: 0 2px 4px rgba(108, 92, 231, 0.05);
+  --shadow-md: 0 8px 16px rgba(108, 92, 231, 0.1);
+  --shadow-lg: 0 16px 32px rgba(108, 92, 231, 0.15);
+  --radius-sm: 8px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+}
+
+.jobspot-card {
+  background: var(--card-bg);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  border: 1px solid rgba(162, 155, 254, 0.18);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.dark .jobspot-card {
+  background: #171525;
+  border-color: rgba(162, 155, 254, 0.14);
+}
+
+.jobspot-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+/* 3D Flashcard Flip Helpers (Task 15 + Task 21) */
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}

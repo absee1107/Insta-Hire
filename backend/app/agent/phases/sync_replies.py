@@ -24,8 +24,10 @@ from app.models import (
     EmailStatus,
     Job,
     ResponseLog,
+    SuppressedAddress,
 )
 from app.repositories import change_context
+from app.services.feedback_engine import mark_stale_no_response_jobs
 from app.utils.hashing import sha256_file
 from app.utils.paths import non_overwriting_path, sanitize_segment
 from app.utils.time_ist import format_ist, utc_now, utc_now_iso
@@ -147,6 +149,18 @@ def run_sync_replies(ctx: RunContext) -> None:
                     if contact:
                         contact.is_valid = False
                         contact.confidence = ConfidenceLevel.NONE
+                        existing_sup = db.execute(
+                            select(SuppressedAddress).where(SuppressedAddress.email == contact.email.lower()).limit(1)
+                        ).scalar_one_or_none()
+                        if existing_sup is None:
+                            db.add(
+                                SuppressedAddress(
+                                    email=contact.email.lower(),
+                                    reason="bounce",
+                                    source="Mailbox",
+                                    ts=utc_now_iso(),
+                                )
+                            )
                 db.add(
                     ResponseLog(
                         application_id=matched_app.id,
@@ -164,12 +178,20 @@ def run_sync_replies(ctx: RunContext) -> None:
 
             if classification == "Rejection":
                 matched_app.status = ApplicationStatus.REJECTED
+                if job is not None:
+                    job.outcome = "Rejected"
+                    job.outcome_date = utc_now_iso()
+                    job.outcome_detail = {"classification": classification, "reason": msg.body[:300]}
             elif classification in {"Interested", "Interview_Request", "Info_Request"}:
                 matched_app.status = (
                     ApplicationStatus.INTERVIEW
                     if classification == "Interview_Request"
                     else ApplicationStatus.RESPONDED
                 )
+                if job is not None:
+                    job.outcome = "Interview" if classification == "Interview_Request" else "Responded"
+                    job.outcome_date = utc_now_iso()
+                    job.outcome_detail = {"classification": classification, "summary": msg.subject}
 
             db.add(
                 ResponseLog(
@@ -267,5 +289,9 @@ def run_sync_replies(ctx: RunContext) -> None:
                     {"company": comp.name if comp else "", "title": job.title if job else ""}
                 )
 
+    stale_count = mark_stale_no_response_jobs(db, days=14)
     db.commit()
-    ctx.log_event("PHASE_1", f"Synced replies={ctx.counts['replies_processed']}, follow_ups={ctx.counts['follow_ups']}")
+    ctx.log_event(
+        "PHASE_1",
+        f"Synced replies={ctx.counts['replies_processed']}, follow_ups={ctx.counts['follow_ups']}, stale_14d={stale_count}",
+    )

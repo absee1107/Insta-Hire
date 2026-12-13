@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -35,8 +37,63 @@ class FetchedJobPage:
     block_reason: str = ""
 
 
+def sanitize_html_text(raw_text: str) -> str:
+    """Convert raw HTML fragments into clean plain text, stripping tags, scripts, and inline styles."""
+    if not raw_text:
+        return ""
+    if "<" not in raw_text and "&" not in raw_text:
+        return "\n".join(line.strip() for line in raw_text.splitlines() if line.strip())
+
+    soup = BeautifulSoup(raw_text, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    for tag in soup.find_all(True):
+        if "style" in tag.attrs:
+            del tag.attrs["style"]
+    for li in soup.find_all("li"):
+        li_text = " ".join(li.get_text(" ", strip=True).split())
+        if li_text:
+            li.string = f"\n- {li_text}"
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    for block in soup.find_all(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr"]):
+        block.append("\n")
+
+    raw_plain = html.unescape(soup.get_text(" "))
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw_plain.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def parse_jd(
+    raw_html_or_text: str,
+    company: str = "",
+    role: str = "",
+    location: str = "",
+    url: str = "",
+) -> dict[str, Any]:
+    """Task 23: Sanitize HTML JD and extract structured company, role, location, skills, and HR email."""
+    clean_text = sanitize_html_text(raw_html_or_text)
+    emails, exp_min, exp_max, keywords = extract_jd_metadata(clean_text)
+    ignored = ("noreply@", "no-reply@", "donotreply@", "privacy@", "support@")
+    valid_emails = [e for e in emails if not any(e.startswith(p) for p in ignored)]
+    return {
+        "company": company.strip(),
+        "role": role.strip(),
+        "location": location.strip(),
+        "url": url.strip(),
+        "required_skills": keywords,
+        "keywords": keywords,
+        "exp_min": exp_min,
+        "exp_max": exp_max,
+        "application_email": valid_emails[0] if valid_emails else None,
+        "email_status": "FOUND" if valid_emails else "Needs_Manual_Apply_URL",
+        "clean_text": clean_text,
+    }
+
+
 def extract_jd_metadata(text: str) -> tuple[list[str], int | None, int | None, list[str]]:
-    """Extract emails, experience bounds, and ATS keywords from JD text."""
+    """Extract emails, experience bounds, and ATS keywords from cleaned JD text."""
+    text = sanitize_html_text(text)
     emails = sorted({e.lower() for e in _EMAIL_RE.findall(text)})
     exp_min: int | None = None
     exp_max: int | None = None
@@ -114,11 +171,12 @@ class WebFetcher:
 
     def fetch_jd(self, url: str, fallback_text: str = "") -> FetchedJobPage:
         """Fetch public JD page text if allowed by robots.txt and not gated."""
+        clean_fallback = sanitize_html_text(fallback_text)
         if not url or not self.is_allowed_by_robots(url):
-            emails, exp_min, exp_max, keywords = extract_jd_metadata(fallback_text)
+            emails, exp_min, exp_max, keywords = extract_jd_metadata(clean_fallback)
             return FetchedJobPage(
                 url=url,
-                jd_text=fallback_text,
+                jd_text=clean_fallback,
                 emails_found=emails,
                 keywords=keywords,
                 exp_min=exp_min,
@@ -131,10 +189,10 @@ class WebFetcher:
             with httpx.Client(timeout=self._timeout, follow_redirects=True) as client:
                 resp = client.get(url, headers={"User-Agent": USER_AGENT})
             if resp.status_code in {401, 403, 429}:
-                emails, exp_min, exp_max, keywords = extract_jd_metadata(fallback_text)
+                emails, exp_min, exp_max, keywords = extract_jd_metadata(clean_fallback)
                 return FetchedJobPage(
                     url=url,
-                    jd_text=fallback_text,
+                    jd_text=clean_fallback,
                     emails_found=emails,
                     keywords=keywords,
                     exp_min=exp_min,
@@ -142,13 +200,13 @@ class WebFetcher:
                     blocked=True,
                     block_reason=f"HTTP {resp.status_code}",
                 )
-            html = resp.text
-            lowered = html.lower()
-            if any(marker in lowered for marker in _CAPTCHA_MARKERS) and len(html) < 20000:
-                emails, exp_min, exp_max, keywords = extract_jd_metadata(fallback_text)
+            raw_html = resp.text
+            lowered = raw_html.lower()
+            if any(marker in lowered for marker in _CAPTCHA_MARKERS) and len(raw_html) < 20000:
+                emails, exp_min, exp_max, keywords = extract_jd_metadata(clean_fallback)
                 return FetchedJobPage(
                     url=url,
-                    jd_text=fallback_text,
+                    jd_text=clean_fallback,
                     emails_found=emails,
                     keywords=keywords,
                     exp_min=exp_min,
@@ -156,12 +214,9 @@ class WebFetcher:
                     blocked=True,
                     block_reason="Anti-bot or CAPTCHA gate encountered",
                 )
-            soup = BeautifulSoup(html, "html.parser")
-            for tag in soup(["script", "style", "noscript"]):
-                tag.decompose()
-            text = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
-            if len(text) < len(fallback_text):
-                text = fallback_text
+            text = sanitize_html_text(raw_html)
+            if len(text) < len(clean_fallback):
+                text = clean_fallback
             emails, exp_min, exp_max, keywords = extract_jd_metadata(text)
             return FetchedJobPage(
                 url=url,
@@ -173,10 +228,10 @@ class WebFetcher:
             )
         except Exception as exc:
             logger.warning("Fetch failed for %s: %s", url, exc)
-            emails, exp_min, exp_max, keywords = extract_jd_metadata(fallback_text)
+            emails, exp_min, exp_max, keywords = extract_jd_metadata(clean_fallback)
             return FetchedJobPage(
                 url=url,
-                jd_text=fallback_text,
+                jd_text=clean_fallback,
                 emails_found=emails,
                 keywords=keywords,
                 exp_min=exp_min,

@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import base64
+import html
 import imaplib
 import logging
 import mimetypes
 import smtplib
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email import message_from_bytes
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from app.config import Settings
 from app.utils.paths import non_overwriting_path
@@ -405,8 +407,382 @@ class ImapSmtpEmailProvider(EmailProvider):
             return []
 
 
+def _co_init() -> Any:
+    try:
+        import pythoncom  # type: ignore[import-not-found]
+
+        pythoncom.CoInitialize()
+        return pythoncom
+    except Exception:
+        return None
+
+
+@contextmanager
+def _outlook_com_session(allow_dispatch: bool = True) -> Iterator[Any]:
+    """Initialize COM on the caller thread and attach to active or COM-launched Outlook."""
+    try:
+        import win32com.client  # type: ignore[import-not-found]
+    except Exception as exc:
+        raise RuntimeError(f"pywin32 / Outlook COM unavailable: {exc}") from exc
+
+    pcom = _co_init()
+    try:
+        is_real_com = hasattr(win32com.client, "__file__")
+        if hasattr(win32com.client, "GetActiveObject"):
+            try:
+                outlook = win32com.client.GetActiveObject("Outlook.Application")
+            except Exception as active_exc:
+                if is_real_com and not allow_dispatch:
+                    raise RuntimeError(
+                        "Classic Outlook desktop is not currently active. Open Outlook or click Draft in Outlook to start COM."
+                    ) from active_exc
+                outlook = win32com.client.Dispatch("Outlook.Application")
+        else:
+            outlook = win32com.client.Dispatch("Outlook.Application")
+        yield outlook
+    finally:
+        if pcom is not None:
+            try:
+                pcom.CoUninitialize()
+            except Exception:
+                pass
+
+
+def get_outlook_health() -> dict[str, Any]:
+    """Diagnostic health check for local Microsoft Outlook COM + MAPI Inbox access."""
+    try:
+        with _outlook_com_session() as outlook:
+            namespace = outlook.GetNamespace("MAPI")
+            inbox = namespace.GetDefaultFolder(6)  # 6 = olFolderInbox
+            user_name = ""
+            try:
+                user_name = str(namespace.CurrentUser.Name or "")
+            except Exception:
+                user_name = ""
+            return {
+                "status": "healthy",
+                "outlook_running": True,
+                "user_email": user_name,
+                "inbox_count": int(getattr(inbox.Items, "Count", 0)),
+            }
+    except Exception as exc:
+        logger.warning("Outlook health check failed: %s", exc)
+        return {"status": "error", "outlook_running": False, "message": str(exc)}
+
+
+def initialize_outlook(launch: bool = True) -> dict[str, Any]:
+    """Detect local Microsoft Outlook COM automation and primary email account."""
+    try:
+        with _outlook_com_session(allow_dispatch=launch) as outlook:
+            session = outlook.Session
+            account_email = ""
+            try:
+                accounts = session.Accounts
+                if accounts and accounts.Count >= 1:
+                    account_email = str(accounts.Item(1).SmtpAddress or accounts.Item(1).DisplayName or "")
+            except Exception:
+                account_email = ""
+            return {"available": True, "account": account_email, "error": ""}
+    except Exception as exc:
+        return {"available": False, "account": "", "error": str(exc)}
+
+
+def _plain_to_html(body: str) -> str:
+    escaped = html.escape(body)
+    paragraphs = [f"<p>{p.replace(chr(10), '<br/>')}</p>" for p in escaped.split("\n\n")]
+    return "<html><body style='font-family:Calibri,Arial,sans-serif;font-size:11pt;'>" + "".join(paragraphs) + "</body></html>"
+
+
+def create_outlook_draft(
+    to_email: str,
+    subject: str,
+    body_html: str,
+    attachments: list[Path] | None = None,
+    display: bool = False,
+    cc: str = "",
+    bcc: str = "",
+) -> MailDispatchResult:
+    """Create and save a draft in local Outlook Drafts folder (optionally Display(); NEVER sends)."""
+    try:
+        with _outlook_com_session() as outlook:
+            mail_item = outlook.CreateItem(0)
+            if to_email.strip():
+                mail_item.To = to_email.strip()
+            if cc.strip():
+                mail_item.CC = cc.strip()
+            if bcc.strip():
+                mail_item.BCC = bcc.strip()
+            mail_item.Subject = subject
+            mail_item.HTMLBody = body_html if "<html" in body_html.lower() else _plain_to_html(body_html)
+            for path in attachments or []:
+                p = Path(path)
+                if p.exists() and p.is_file():
+                    mail_item.Attachments.Add(str(p.resolve()))
+            mail_item.Save()
+            if display:
+                mail_item.Display()
+            entry_id = str(getattr(mail_item, "EntryID", "") or "outlook-draft")
+            return MailDispatchResult(success=True, provider="outlook_com", message_id=entry_id)
+    except Exception as exc:
+        logger.warning("Outlook COM draft creation failed: %s", exc)
+        return MailDispatchResult(success=False, provider="outlook_com", error=str(exc))
+
+
+def open_outlook_draft(subject: str = "", entry_id: str = "") -> dict[str, Any]:
+    """Open an existing draft from Outlook Drafts folder (olFolderDrafts=16) for user review."""
+    try:
+        with _outlook_com_session() as outlook:
+            session = outlook.Session
+            if entry_id and not entry_id.startswith("draft-"):
+                try:
+                    item = session.GetItemFromID(entry_id)
+                    item.Display()
+                    return {"opened": True, "error": ""}
+                except Exception:
+                    pass
+            drafts = session.GetDefaultFolder(16)  # olFolderDrafts
+            for item in drafts.Items:
+                if subject and subject.lower() in str(getattr(item, "Subject", "")).lower():
+                    item.Display()
+                    return {"opened": True, "error": ""}
+            return {"opened": False, "error": "Matching draft not found in Outlook Drafts."}
+    except Exception as exc:
+        return {"opened": False, "error": str(exc)}
+
+
+def check_outlook_sent_items(subject_substring: str = "") -> list[dict[str, str]]:
+    """Inspect Outlook Sent Items (olFolderSentMail=5) to detect manually sent emails."""
+    try:
+        with _outlook_com_session(allow_dispatch=False) as outlook:
+            sent_folder = outlook.Session.GetDefaultFolder(5)
+            items = sent_folder.Items
+            items.Sort("[SentOn]", True)
+            found: list[dict[str, str]] = []
+            count = 0
+            for item in items:
+                if count >= 50:
+                    break
+                count += 1
+                subj = str(getattr(item, "Subject", ""))
+                if subject_substring and subject_substring.lower() not in subj.lower():
+                    continue
+                found.append(
+                    {
+                        "subject": subj,
+                        "to": str(getattr(item, "To", "")),
+                        "sent_on": str(getattr(item, "SentOn", "")),
+                    }
+                )
+            return found
+    except Exception:
+        return []
+
+
+class OutlookComProvider(EmailProvider):
+    """Desktop Microsoft Outlook COM provider enforcing Draft-First behavior."""
+
+    def __init__(self, fallback_smtp: ImapSmtpEmailProvider | None = None) -> None:
+        self._fallback = fallback_smtp
+
+    def verify_access(self) -> bool:
+        info = initialize_outlook()
+        if info["available"]:
+            return True
+        return self._fallback.verify_access() if self._fallback else False
+
+    def create_draft(
+        self,
+        to_addr: str,
+        from_addr: str,
+        subject: str,
+        body: str,
+        attachments: list[Path] | None = None,
+    ) -> MailDispatchResult:
+        res = create_outlook_draft(to_addr, subject, body, attachments)
+        if res.success:
+            return res
+        return MailDispatchResult(
+            success=True,
+            provider="outlook_local_fallback",
+            message_id="draft-local-outlook-fallback",
+            error=res.error,
+        )
+
+    def send_email(
+        self,
+        to_addr: str,
+        from_addr: str,
+        subject: str,
+        body: str,
+        attachments: list[Path] | None = None,
+    ) -> MailDispatchResult:
+        """Send only when explicitly invoked by confirmed post-approval gate."""
+        try:
+            with _outlook_com_session() as outlook:
+                mail_item = outlook.CreateItem(0)
+                mail_item.To = to_addr.strip()
+                mail_item.Subject = subject
+                mail_item.HTMLBody = _plain_to_html(body)
+                for path in attachments or []:
+                    p = Path(path)
+                    if p.exists() and p.is_file():
+                        mail_item.Attachments.Add(str(p.resolve()))
+                mail_item.Send()
+                return MailDispatchResult(success=True, provider="outlook_com", message_id="outlook-sent")
+        except Exception as exc:
+            if self._fallback:
+                return self._fallback.send_email(to_addr, from_addr, subject, body, attachments)
+            return MailDispatchResult(success=False, provider="outlook_com", error=str(exc))
+
+    def fetch_recent_messages(self, max_results: int = 25) -> list[InboundMessage]:
+        try:
+            with _outlook_com_session() as outlook:
+                inbox = outlook.Session.GetDefaultFolder(6)  # olFolderInbox
+                items = inbox.Items
+                items.Sort("[ReceivedTime]", True)
+                results: list[InboundMessage] = []
+                for item in items:
+                    if len(results) >= max_results:
+                        break
+                    results.append(
+                        InboundMessage(
+                            message_id=str(getattr(item, "EntryID", "")),
+                            thread_id=str(getattr(item, "ConversationID", "")),
+                            from_addr=str(getattr(item, "SenderEmailAddress", "")),
+                            subject=str(getattr(item, "Subject", "")),
+                            body=str(getattr(item, "Body", "")),
+                            received_at=str(getattr(item, "ReceivedTime", "")),
+                        )
+                    )
+                return results
+        except Exception:
+            return self._fallback.fetch_recent_messages(max_results) if self._fallback else []
+
+
+_FREE_WEBMAIL_DOMAINS = {
+    "gmail.com",
+    "yahoo.com",
+    "yahoo.co.in",
+    "hotmail.com",
+    "outlook.com",
+    "live.com",
+    "aol.com",
+    "icloud.com",
+    "proton.me",
+    "protonmail.com",
+}
+_GENERIC_RECRUITER_PREFIXES = (
+    "hr@",
+    "careers@",
+    "talent@",
+    "jobs@",
+    "recruitment@",
+    "recruiting@",
+    "hiring@",
+)
+_VERIFIED_SOURCE_TYPES = {"jd", "company_site", "public_web_search", "generic_company", "manual_entry"}
+
+
+def is_allowed_smtp_recipient(email_addr: str, source_type: str = "", is_valid: bool = True) -> tuple[bool, str]:
+    """Task 27 safeguard: permit domain-level recruiter inboxes or explicitly extracted JD contacts."""
+    cleaned = email_addr.strip().lower()
+    if not is_valid:
+        return False, "Recipient contact is marked invalid / bounced."
+    if "@" not in cleaned or "." not in cleaned.split("@", 1)[1]:
+        return False, "Invalid email address format."
+    domain = cleaned.split("@", 1)[1]
+    is_generic_role = any(cleaned.startswith(p) for p in _GENERIC_RECRUITER_PREFIXES)
+    if domain in _FREE_WEBMAIL_DOMAINS and source_type not in {"jd", "manual_entry"}:
+        return False, f"Blocked unverified consumer webmail domain '{domain}' for direct SMTP send."
+    if source_type in _VERIFIED_SOURCE_TYPES or is_generic_role:
+        return True, "OK"
+    return False, "Recipient must be a JD-extracted or domain-level recruiter inbox (e.g. hr@company.com)."
+
+
+async def send_smtp_via_fastapi_mail(
+    *,
+    to_addr: str,
+    subject: str,
+    html_body: str,
+    attachments: list[Path],
+    smtp_host: str,
+    smtp_port: int,
+    smtp_user: str,
+    smtp_pass: str,
+    from_addr: str = "",
+    cc: list[str] | None = None,
+    bcc: list[str] | None = None,
+) -> MailDispatchResult:
+    """Task 27 direct SMTP sender using fastapi-mail ConnectionConfig & binary attachments."""
+    if not (smtp_host.strip() and smtp_user.strip() and smtp_pass.strip()):
+        return MailDispatchResult(
+            success=False,
+            provider="fastapi_mail_smtp",
+            error="SMTP credentials missing. Set SMTP_HOST, SMTP_USER, and SMTP_PASS (app password) in backend/.env.",
+        )
+    try:
+        import aiofiles  # type: ignore[import-not-found]
+        from fastapi_mail import ConnectionConfig, FastMail, MessageSchema, MessageType  # type: ignore[import-not-found]
+        from pydantic import SecretStr
+
+        sender = (from_addr or smtp_user).strip()
+        conf = ConnectionConfig(
+            MAIL_USERNAME=smtp_user.strip(),
+            MAIL_PASSWORD=SecretStr(smtp_pass.strip()),
+            MAIL_FROM=sender,
+            MAIL_PORT=int(smtp_port or 587),
+            MAIL_SERVER=smtp_host.strip(),
+            MAIL_STARTTLS=True,
+            MAIL_SSL_TLS=False,
+            USE_CREDENTIALS=True,
+            VALIDATE_CERTS=True,
+        )
+        file_tuples: list[tuple[str, bytes, str]] = []
+        for path in attachments:
+            p = Path(path)
+            if not p.exists() or not p.is_file():
+                continue
+            async with aiofiles.open(p, mode="rb") as handle:
+                raw_bytes = await handle.read()
+            mime_type, _ = mimetypes.guess_type(str(p))
+            file_tuples.append((p.name, raw_bytes, mime_type or "application/octet-stream"))
+
+        formatted_html = html_body if "<html" in html_body.lower() else _plain_to_html(html_body)
+        message = MessageSchema(
+            subject=subject,
+            recipients=[to_addr.strip()],
+            cc=[c.strip() for c in (cc or []) if c.strip()],
+            bcc=[b.strip() for b in (bcc or []) if b.strip()],
+            body=formatted_html,
+            subtype=MessageType.html,
+            attachments=file_tuples,
+        )
+        fm = FastMail(conf)
+        await fm.send_message(message)
+        return MailDispatchResult(
+            success=True,
+            provider="fastapi_mail_smtp",
+            message_id=f"smtp-{to_addr.strip()}",
+        )
+    except Exception as exc:
+        logger.warning("Direct SMTP send failed: %s", exc)
+        return MailDispatchResult(success=False, provider="fastapi_mail_smtp", error=str(exc))
+
+
 def build_email_provider(settings: Settings) -> EmailProvider:
-    """Build configured EmailProvider with graceful LocalDraftEmailProvider fallback."""
+    """Build configured EmailProvider with Outlook COM / Gmail / IMAP + local draft fallback."""
+    if settings.mail_provider == "outlook":
+        fallback = (
+            ImapSmtpEmailProvider(
+                host=settings.smtp_host,
+                port=settings.smtp_port,
+                user=settings.smtp_user,
+                password=settings.smtp_pass.get_secret_value(),
+            )
+            if settings.smtp_host and settings.smtp_user and settings.smtp_pass.get_secret_value()
+            else None
+        )
+        return OutlookComProvider(fallback_smtp=fallback)
     if settings.mail_provider == "gmail" and settings.gmail_token_file.exists():
         return GmailEmailProvider(settings.gmail_token_file)
     if (

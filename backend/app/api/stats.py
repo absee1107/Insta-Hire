@@ -1,21 +1,22 @@
-"""Dashboard KPIs, funnel metrics, fit-score distribution, and Tracker.xlsx export."""
+"""Dashboard KPIs, search audit health, funnel metrics, and Tracker.xlsx export."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agent.tools.excel import export_tracker_xlsx
+from app.agent.tools.excel import export_tracker_xlsx, sync_to_excel
 from app.api.deps import get_app_settings, get_db, verify_api_key
 from app.config import Settings
 from app.models import (
     Application,
     Company,
+    Critique,
     Email,
     EmailDirection,
     EmailStatus,
@@ -24,6 +25,8 @@ from app.models import (
     JobStatus,
     ResponseLog,
     Run,
+    SearchLog,
+    WeeklyInsight,
 )
 
 stats_router = APIRouter(
@@ -39,18 +42,69 @@ exports_router = APIRouter(
 )
 
 
+class SearchLogRead(BaseModel):
+    id: int
+    run_id: int
+    source: str
+    keyword: str
+    results_count: int
+    status: str
+    error_message: str
+    url: str
+    searched_at: str
+
+
 class DashboardStats(BaseModel):
     kpis: dict[str, int]
     funnel: list[dict[str, Any]]
     score_distribution: list[dict[str, Any]]
     top_jobs: list[dict[str, Any]]
     urgent_replies: list[dict[str, Any]]
+    source_health: list[dict[str, Any]]
+    empty_state_reasons: dict[str, str]
+    critic_summary: dict[str, Any] = {}
+    variant_stats: dict[str, Any] = {}
+    latest_weekly_insight: dict[str, Any] | None = None
     latest_run: dict[str, Any] | None
 
 
-@stats_router.get("/dashboard", response_model=DashboardStats, summary="Dashboard KPIs and charts")
-def get_dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
-    """Compute live KPIs, funnel counts, score histogram, top 5 jobs, and urgent replies."""
+@stats_router.get("/search-log", response_model=list[SearchLogRead], summary="Search audit log")
+def get_search_log(
+    run_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> list[SearchLogRead]:
+    """Return search_log rows (for latest run if run_id omitted)."""
+    target_run_id = run_id
+    if target_run_id is None:
+        latest = db.execute(select(Run.id).order_by(Run.id.desc()).limit(1)).scalar_one_or_none()
+        target_run_id = latest
+    if target_run_id is None:
+        return []
+    rows = db.execute(
+        select(SearchLog).where(SearchLog.run_id == target_run_id).order_by(SearchLog.id.desc())
+    ).scalars().all()
+    return [
+        SearchLogRead(
+            id=r.id,
+            run_id=r.run_id,
+            source=r.source,
+            keyword=r.keyword,
+            results_count=r.results_count,
+            status=r.status,
+            error_message=r.error_message,
+            url=r.url,
+            searched_at=r.searched_at,
+        )
+        for r in rows
+    ]
+
+
+@stats_router.get("/dashboard", response_model=DashboardStats, summary="Dashboard KPIs and audit trail")
+def get_dashboard_stats(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> DashboardStats:
+    """Compute live KPIs, funnel counts, score histogram, source health, and empty-state reasons."""
     jobs = db.execute(select(Job)).scalars().all()
     apps = db.execute(select(Application)).scalars().all()
     emails = db.execute(
@@ -144,8 +198,112 @@ def get_dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
             "started_at": latest_run_row.started_at,
             "finished_at": latest_run_row.finished_at,
             "counts": latest_run_row.counts_json,
+            "errors": latest_run_row.errors_json,
         }
         if latest_run_row
+        else None
+    )
+
+    # Aggregate source health from search_log of latest run
+    source_health: list[dict[str, Any]] = []
+    if latest_run_row is not None:
+        logs = db.execute(
+            select(SearchLog).where(SearchLog.run_id == latest_run_row.id)
+        ).scalars().all()
+        grouped: dict[str, dict[str, Any]] = {}
+        for lg in logs:
+            entry = grouped.setdefault(
+                lg.source,
+                {
+                    "source": lg.source,
+                    "queries": 0,
+                    "results": 0,
+                    "status": lg.status,
+                    "last_error": "",
+                },
+            )
+            entry["queries"] += 1
+            entry["results"] += lg.results_count
+            if lg.status in {"BLOCKED", "ERROR"}:
+                entry["status"] = lg.status
+                entry["last_error"] = lg.error_message
+            elif lg.results_count > 0:
+                entry["status"] = "OK"
+        source_health = list(grouped.values())
+
+    # Empty-state audit explanations (never leave panels mysteriously blank)
+    max_score = max((s.total for s in scores), default=0)
+    search_summary = (
+        ", ".join(f"{h['source']} ({h['results']} hits, {h['status']})" for h in source_health)
+        if source_health
+        else "No search queries logged yet — click 'Run Pipeline Now' (configure SEARCH_PROVIDER=serpapi in backend/.env for Google Jobs)."
+    )
+    empty_state_reasons = {
+        "jobs": (
+            f"0 jobs persisted — search audit: {search_summary}"
+            if len(jobs) == 0
+            else f"{len(jobs)} jobs discovered across portals."
+        ),
+        "shortlisted": (
+            f"0 shortlisted — {len(jobs)} jobs found, top score {max_score} < 70 threshold."
+            if shortlisted_count == 0 and len(jobs) > 0
+            else (
+                f"0 shortlisted — {search_summary}"
+                if shortlisted_count == 0
+                else f"{shortlisted_count} jobs matched >= 70 threshold."
+            )
+        ),
+        "sent": (
+            f"0 sent — SEND_MODE is {settings.send_mode}; {drafts_count} draft(s) ready in Approval Queue."
+            if sent_count == 0
+            else f"{sent_count} application(s) sent."
+        ),
+        "top_jobs": (
+            f"No scored jobs yet. Search audit: {search_summary}"
+            if not top_jobs
+            else "Showing top scored jobs."
+        ),
+    }
+
+    # A5 Critic quality summary & A3 A/B variant conversion summary & A1 latest insight
+    critiques = db.execute(select(Critique)).scalars().all()
+    by_artifact: dict[str, list[float]] = {}
+    for cr in critiques:
+        by_artifact.setdefault(cr.artifact, []).append(cr.score)
+    avg_by_artifact = {
+        art: round(sum(scores_list) / len(scores_list), 1)
+        for art, scores_list in by_artifact.items()
+    }
+    critic_summary = {
+        "avg_by_artifact": avg_by_artifact,
+        "total_critiques": len(critiques),
+        "needs_manual_review": sum(1 for a in apps if a.needs_manual_review),
+    }
+
+    variant_stats: dict[str, dict[str, Any]] = {
+        "A": {"total": 0, "positive": 0, "rate": 0.0},
+        "B": {"total": 0, "positive": 0, "rate": 0.0},
+    }
+    for j in jobs:
+        if j.resume_variant in variant_stats:
+            vs = variant_stats[j.resume_variant]
+            vs["total"] += 1
+            if j.outcome in {"Interview", "Offer", "Responded"}:
+                vs["positive"] += 1
+    for vs in variant_stats.values():
+        vs["rate"] = round((vs["positive"] / vs["total"]) * 100.0, 1) if vs["total"] > 0 else 0.0
+
+    latest_insight = db.execute(
+        select(WeeklyInsight).order_by(WeeklyInsight.id.desc()).limit(1)
+    ).scalar_one_or_none()
+    latest_weekly_insight = (
+        {
+            "id": latest_insight.id,
+            "week": latest_insight.week,
+            "approved": latest_insight.approved,
+            "report": latest_insight.report_json,
+        }
+        if latest_insight
         else None
     )
 
@@ -155,6 +313,11 @@ def get_dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
         score_distribution=score_distribution,
         top_jobs=top_jobs,
         urgent_replies=urgent_replies,
+        source_health=source_health,
+        empty_state_reasons=empty_state_reasons,
+        critic_summary=critic_summary,
+        variant_stats=variant_stats,
+        latest_weekly_insight=latest_weekly_insight,
         latest_run=latest_run,
     )
 
@@ -171,3 +334,26 @@ def download_tracker_xlsx(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename=xlsx_path.name,
     )
+
+
+@exports_router.get("/master-tracker.xlsx", summary="Sync and download Job_Master_Tracker.xlsx")
+def download_master_tracker_xlsx(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> FileResponse:
+    """Sync SQLite -> Job_Master_Tracker.xlsx (Summary, Active_Applications, Archive, History_Log) and serve."""
+    xlsx_path = sync_to_excel(db, settings.data_dir)
+    return FileResponse(
+        path=xlsx_path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=xlsx_path.name,
+    )
+
+
+@exports_router.post("/sync", summary="On-demand sync of SQLite -> Job_Master_Tracker.xlsx")
+def trigger_master_excel_sync(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict[str, str]:
+    xlsx_path = sync_to_excel(db, settings.data_dir)
+    return {"path": str(xlsx_path), "filename": xlsx_path.name}

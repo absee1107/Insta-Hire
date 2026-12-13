@@ -14,6 +14,17 @@ const BADGE_STYLES: Record<string, string> = {
   LOW: "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200",
   NONE: "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200",
   COMPLETED: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200",
+  OK: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200",
+  PASS: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200",
+  DISCOVERED: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
+  "DRAFT READY IN OUTLOOK": "bg-[#FDCB6E]/35 text-[#8A5A00] dark:text-[#FDCB6E]",
+  DRAFT_POPUP_OPENED: "bg-[#FDCB6E]/35 text-[#8A5A00] dark:text-[#FDCB6E]",
+  READY_FOR_DRAFT: "bg-[#A29BFE]/25 text-[#5A4BCC] dark:text-[#A29BFE]",
+  "NEEDS HR EMAIL": "bg-[#FF7675]/25 text-[#C0392B] dark:text-[#FF7675]",
+  NEEDS_EMAIL_MANUAL_ENTRY: "bg-[#FF7675]/25 text-[#C0392B] dark:text-[#FF7675]",
+  EMPTY: "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200",
+  BLOCKED: "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200",
+  ERROR: "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200",
   FAILED: "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200",
 };
 

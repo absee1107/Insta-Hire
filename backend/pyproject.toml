@@ -25,6 +25,8 @@ dependencies = [
     "apscheduler==3.11.0",
     "google-api-python-client==2.159.0",
     "google-auth-oauthlib==1.2.1",
+    "fastapi-mail==1.4.2",
+    "aiofiles>=24.1.0",
 ]
 
 [project.optional-dependencies]

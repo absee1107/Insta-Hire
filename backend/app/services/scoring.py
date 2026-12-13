@@ -54,6 +54,54 @@ TRACKED_JD_SKILLS = [
 ]
 
 SENIOR_SIGNALS = ("lead", "manager", "principal", "architect", "head", "director", "staff")
+JUNIOR_SIGNALS = ("intern", "trainee", "fresher", "junior", "entry-level", "entry level")
+
+NEGATIVE_ROLE_KEYWORDS = (
+    "sales",
+    "account executive",
+    "business development",
+    "marketing",
+    "hr",
+    "recruiter",
+    "talent acquisition",
+    "finance",
+    "legal",
+    "director of sales",
+    "gsi partner",
+    "psychiatrist",
+)
+POSITIVE_ROLE_KEYWORDS = (
+    "data",
+    "analytics",
+    "ai",
+    "genai",
+    "generative ai",
+    "machine learning",
+    "ml",
+    "bi",
+    "business intelligence",
+    "reporting",
+    "power bi",
+    "tableau",
+    "alteryx",
+    "sas",
+    "sql",
+    "databricks",
+    "architect",
+    "scientist",
+    "delivery",
+    "engineer",
+    "cloud",
+)
+
+
+def is_negative_role_title(title: str) -> str | None:
+    """Return matched negative keyword if title belongs to a non-tech/excluded discipline."""
+    low = title.lower()
+    for kw in NEGATIVE_ROLE_KEYWORDS:
+        if re.search(rf"\b{re.escape(kw)}\b", low):
+            return kw
+    return None
 JUNIOR_SIGNALS = ("intern", "trainee", "junior", "fresher", "entry-level", "entry level")
 
 
@@ -131,7 +179,29 @@ def score_job_against_ledger(
     preferred_industries: list[str] | None = None,
     min_apply_score: int = 70,
 ) -> ScoreBreakdown:
-    """Score a job 0-100 per Phase 3.3 rubric against the candidate Facts Ledger."""
+    """Score a job 0-100 per Phase 3.3 + Task 23 role-mismatch rejection."""
+    neg_hit = is_negative_role_title(title)
+    if neg_hit is not None:
+        return ScoreBreakdown(
+            total=0,
+            skills=0,
+            seniority=0,
+            domain=0,
+            location=0,
+            quality=0,
+            penalties=[
+                {
+                    "code": "ROLE_MISMATCH",
+                    "points": -100,
+                    "reason": f"Non-tech/excluded role keyword '{neg_hit}' in title '{title}'",
+                }
+            ],
+            matched=[],
+            gaps=[],
+            decision=ScoreDecision.SKIP,
+            reason=f"Role Mismatch — Skipped non-tech role ({neg_hit})",
+        )
+
     allowed_terms = collect_allowed_terms(ledger)
     ledger_raw_low = str(ledger.get("raw_text", "")).lower()
 
@@ -155,8 +225,9 @@ def score_job_against_ledger(
 
     # 1. Skills & tools match (max 40; must-haves weighted 2x nice-to-haves)
     weighted_total = (2 * len(must_haves)) + len(nice_to_haves)
+    has_positive_title = any(_term_in_text(pk, title.lower()) for pk in POSITIVE_ROLE_KEYWORDS)
     if weighted_total == 0:
-        skills_score = 24 if matched else 16
+        skills_score = 24 if matched else (16 if has_positive_title else 0)
     else:
         weighted_hits = (2 * must_matched) + nice_matched
         skills_score = round(40 * (weighted_hits / weighted_total))

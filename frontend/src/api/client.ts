@@ -1,10 +1,16 @@
 import type {
   ApplicationDetail,
   ApplicationListItem,
+  CompanyPlaybookItem,
+  CurriculumWeekItem,
+  DailyBriefingItem,
   DashboardStats,
   EmailItem,
   FactsLedgerResponse,
+  FlashcardItem,
+  FreelanceBidItem,
   HealthResponse,
+  InterviewSessionItem,
   JobDetail,
   JobListItem,
   PaginatedResponse,
@@ -12,20 +18,46 @@ import type {
   ResumeItem,
   RunDetail,
   RunItem,
+  SearchLogItem,
   SettingsResponse,
+  StoryBankItem,
+  StoryMatchItem,
+  StudyPackItem,
+  WeaknessHeatmapItem,
 } from "../types/api";
 
 const API_KEY_STORAGE = "jobpilot_api_key";
+const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
+
+function safeStorageGet(storage: Storage | undefined, key: string): string | null {
+  try {
+    return storage && typeof storage.getItem === "function" ? storage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
 
 export function getStoredApiKey(): string {
-  return sessionStorage.getItem(API_KEY_STORAGE) ?? "";
+  if (typeof window === "undefined") return "";
+  return (
+    safeStorageGet(window.localStorage, API_KEY_STORAGE) ??
+    safeStorageGet(window.sessionStorage, API_KEY_STORAGE) ??
+    ""
+  );
 }
 
 export function setStoredApiKey(key: string): void {
-  if (key.trim()) {
-    sessionStorage.setItem(API_KEY_STORAGE, key.trim());
-  } else {
-    sessionStorage.removeItem(API_KEY_STORAGE);
+  if (typeof window === "undefined") return;
+  try {
+    if (key.trim()) {
+      window.localStorage?.setItem?.(API_KEY_STORAGE, key.trim());
+      window.sessionStorage?.removeItem?.(API_KEY_STORAGE);
+    } else {
+      window.localStorage?.removeItem?.(API_KEY_STORAGE);
+      window.sessionStorage?.removeItem?.(API_KEY_STORAGE);
+    }
+  } catch {
+    // ignore storage errors in headless/restricted environments
   }
 }
 
@@ -49,14 +81,25 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     headers.set("Content-Type", "application/json");
   }
 
-  const resp = await fetch(`/api/v1${path}`, { ...init, headers });
+  const resp = await fetch(`${API_BASE}${path}`, { ...init, headers });
   if (!resp.ok) {
     let code = `HTTP_${resp.status}`;
     let message = resp.statusText;
     try {
-      const errBody = (await resp.json()) as { code?: string; message?: string };
+      const errBody = (await resp.json()) as {
+        code?: string;
+        message?: string;
+        detail?: string | { code?: string; message?: string };
+      };
       if (errBody.code) code = errBody.code;
-      if (errBody.message) message = errBody.message;
+      if (errBody.message) {
+        message = errBody.message;
+      } else if (typeof errBody.detail === "string") {
+        message = errBody.detail;
+      } else if (errBody.detail && typeof errBody.detail === "object") {
+        if (errBody.detail.code) code = errBody.detail.code;
+        if (errBody.detail.message) message = errBody.detail.message;
+      }
     } catch {
       // ignore non-JSON errors
     }
@@ -71,7 +114,7 @@ export async function downloadProtectedFile(path: string, fallbackName: string):
   if (apiKey) {
     headers.set("X-API-Key", apiKey);
   }
-  const resp = await fetch(`/api/v1${path}`, { headers });
+  const resp = await fetch(`${API_BASE}${path}`, { headers });
   if (!resp.ok) {
     throw new ApiError(resp.status, `HTTP_${resp.status}`, "Download failed");
   }
@@ -89,6 +132,16 @@ export async function downloadProtectedFile(path: string, fallbackName: string):
 export const api = {
   health: () => requestJson<HealthResponse>("/health"),
   dashboardStats: () => requestJson<DashboardStats>("/stats/dashboard"),
+  searchLog: (runId?: number) =>
+    requestJson<SearchLogItem[]>(runId ? `/stats/search-log?run_id=${runId}` : "/stats/search-log"),
+  generateWeeklyInsights: () =>
+    requestJson<{ id: number; week: string; approved: boolean }>("/insights/generate", {
+      method: "POST",
+    }),
+  approveWeeklyInsight: (insightId: number) =>
+    requestJson<{ id: number; week: string; approved: boolean }>(`/insights/${insightId}/approve`, {
+      method: "POST",
+    }),
   listJobs: (params: Record<string, string | number | undefined>) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
@@ -97,6 +150,53 @@ export const api = {
     return requestJson<PaginatedResponse<JobListItem>>(`/jobs?${qs.toString()}`);
   },
   getJob: (id: number) => requestJson<JobDetail>(`/jobs/${id}`),
+  createJobOutlookDraft: (jobId: number, toAddr?: string) =>
+    requestJson<{
+      status: string;
+      workflow_stage: string;
+      opened_in_outlook: boolean;
+      provider: string;
+      application_id: number;
+      email_id: number | null;
+      to_addr: string;
+      subject: string;
+      attachments: string[];
+      message: string;
+    }>(`/jobs/${jobId}/create-outlook-draft`, {
+      method: "POST",
+      body: JSON.stringify(toAddr ? { to_addr: toAddr } : {}),
+    }),
+  discardJobDraft: (jobId: number) =>
+    requestJson<{ status: string; workflow_stage: string }>(`/jobs/${jobId}/discard-draft`, {
+      method: "POST",
+    }),
+  sendJobSmtp: (
+    jobId: number,
+    payload: { to_addr?: string; confirm_send: boolean; subject_override?: string; body_override?: string }
+  ) =>
+    requestJson<{
+      status: string;
+      workflow_stage: string;
+      provider: string;
+      to_addr: string;
+      subject: string;
+      attachments: string[];
+      daily_sent_count: number;
+      daily_cap: number;
+      message: string;
+    }>(`/jobs/${jobId}/send-smtp`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listSuppressions: () =>
+    requestJson<Array<{ id: number; email: string; reason: string; source: string; ts: string }>>(
+      "/emails/suppressions"
+    ),
+  addSuppression: (email: string, reason = "manual") =>
+    requestJson<{ id: number; email: string; reason: string; source: string }>(
+      "/emails/suppressions",
+      { method: "POST", body: JSON.stringify({ email, reason }) }
+    ),
   listApplications: (params: Record<string, string | number | undefined>) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
@@ -107,7 +207,13 @@ export const api = {
   getApplication: (id: number) => requestJson<ApplicationDetail>(`/applications/${id}`),
   patchApplication: (
     id: number,
-    payload: { status?: string; portal_apply?: string; remarks?: string; reason?: string }
+    payload: {
+      status?: string;
+      portal_apply?: string;
+      remarks?: string;
+      offer_amount?: number;
+      reason?: string;
+    }
   ) =>
     requestJson<ApplicationListItem>(`/applications/${id}`, {
       method: "PATCH",
@@ -122,6 +228,37 @@ export const api = {
       headers: { "Idempotency-Key": crypto.randomUUID() },
       body: payload ? JSON.stringify(payload) : undefined,
     }),
+  createOutlookDraft: (id: number) =>
+    requestJson<{
+      created_in_outlook: boolean;
+      provider: string;
+      message_id: string;
+      error: string;
+      workflow_stage: string;
+    }>(`/applications/${id}/create-outlook-draft`, { method: "POST" }),
+  openOutlookDraft: (id: number) =>
+    requestJson<{ opened: boolean; error: string }>(`/applications/${id}/open-outlook-draft`, {
+      method: "POST",
+    }),
+  markApplicationSent: (id: number) =>
+    requestJson<{ status: string; workflow_stage: string; sent_at: string }>(
+      `/applications/${id}/mark-sent`,
+      { method: "POST" }
+    ),
+  getOutlookStatus: () =>
+    requestJson<{ available: boolean; account: string; error: string }>("/emails/outlook/status"),
+  getOutlookHealth: () =>
+    requestJson<{
+      status: string;
+      outlook_running: boolean;
+      user_email?: string;
+      inbox_count?: number;
+      message?: string;
+    }>("/emails/outlook/health"),
+  syncOutlookSent: () =>
+    requestJson<{ matched_sent: number }>("/emails/outlook/sync-sent", { method: "POST" }),
+  syncMasterExcel: () =>
+    requestJson<{ path: string; filename: string }>("/exports/sync", { method: "POST" }),
   regenerateApplication: (id: number) =>
     requestJson<EmailItem>(`/applications/${id}/regenerate`, { method: "POST" }),
   sendEmail: (
@@ -157,6 +294,119 @@ export const api = {
   updateSettings: (payload: Partial<SettingsResponse>) =>
     requestJson<SettingsResponse>("/settings", {
       method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  getTodayBriefing: () => requestJson<DailyBriefingItem>("/learning/briefing/today"),
+  regenerateBriefing: () =>
+    requestJson<DailyBriefingItem>("/learning/briefing/generate", { method: "POST" }),
+  listStories: () => requestJson<StoryBankItem[]>("/learning/stories"),
+  extractStories: () =>
+    requestJson<StoryBankItem[]>("/learning/stories/extract", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  updateStory: (
+    storyId: number,
+    payload: { title?: string; star?: Record<string, string>; tags?: string[]; is_approved?: boolean }
+  ) =>
+    requestJson<StoryBankItem>(`/learning/stories/${storyId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  matchStories: (question: string, top_k = 3) =>
+    requestJson<StoryMatchItem[]>("/learning/stories/match", {
+      method: "POST",
+      body: JSON.stringify({ question, top_k }),
+    }),
+  rateStoryVariant: (storyId: number, variantId: number, score: number) =>
+    requestJson(`/learning/stories/${storyId}/variants/${variantId}/rate`, {
+      method: "POST",
+      body: JSON.stringify({ score }),
+    }),
+  listInterviews: () => requestJson<InterviewSessionItem[]>("/learning/interviews"),
+  startInterview: (jobId?: number | null) =>
+    requestJson<InterviewSessionItem>("/learning/interviews/start", {
+      method: "POST",
+      body: JSON.stringify({ job_id: jobId ?? null }),
+    }),
+  getInterview: (sessionId: number) =>
+    requestJson<InterviewSessionItem>(`/learning/interviews/${sessionId}`),
+  submitInterviewTurn: (
+    sessionId: number,
+    payload: { answer_text: string; audio_duration_sec?: number; long_pauses?: number }
+  ) =>
+    requestJson<InterviewSessionItem>(`/learning/interviews/${sessionId}/turn`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  submitVoiceTurn: (sessionId: number, form: FormData) =>
+    requestJson<InterviewSessionItem>(`/learning/interviews/${sessionId}/voice-turn`, {
+      method: "POST",
+      body: form,
+    }),
+  getHeatmap: (days = 30) => requestJson<WeaknessHeatmapItem[]>(`/learning/heatmap?days=${days}`),
+  listStudyPacks: () => requestJson<StudyPackItem[]>("/learning/study-packs"),
+  generateStudyPack: (skill: string, jobId?: number | null) =>
+    requestJson<StudyPackItem>("/learning/study-packs/generate", {
+      method: "POST",
+      body: JSON.stringify({ skill, job_id: jobId ?? null }),
+    }),
+  updateStudyPackStatus: (packId: number, status: "Started" | "Completed" | "Practiced") =>
+    requestJson<StudyPackItem>(`/learning/study-packs/${packId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  listDueFlashcards: () => requestJson<FlashcardItem[]>("/learning/flashcards/due"),
+  generateFlashcards: (jobId: number) =>
+    requestJson<FlashcardItem[]>("/learning/flashcards/generate", {
+      method: "POST",
+      body: JSON.stringify({ job_id: jobId }),
+    }),
+  reviewFlashcard: (cardId: number, rating: "again" | "hard" | "good" | "easy") =>
+    requestJson<FlashcardItem>(`/learning/flashcards/${cardId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ rating }),
+    }),
+  listPlaybooks: () => requestJson<CompanyPlaybookItem[]>("/learning/playbooks"),
+  generatePlaybook: (companyName: string, jobId?: number | null) =>
+    requestJson<CompanyPlaybookItem>("/learning/playbooks/generate", {
+      method: "POST",
+      body: JSON.stringify({ company_name: companyName, job_id: jobId ?? null }),
+    }),
+  listCurriculum: () => requestJson<CurriculumWeekItem[]>("/learning/curriculum"),
+  generateCurriculum: () =>
+    requestJson<CurriculumWeekItem[]>("/learning/curriculum/generate", { method: "POST" }),
+  updateCurriculumWeek: (weekId: number, status: "Pending" | "Done" | "Partial" | "Skipped") =>
+    requestJson<CurriculumWeekItem[]>(`/learning/curriculum/${weekId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  listFreelanceBids: (status?: string) =>
+    requestJson<FreelanceBidItem[]>(status ? `/freelance?status=${encodeURIComponent(status)}` : "/freelance"),
+  generateFreelanceBid: (payload: {
+    title: string;
+    jd_text: string;
+    platform?: string;
+    client_name?: string;
+    url?: string;
+    budget_text?: string;
+  }) =>
+    requestJson<FreelanceBidItem>("/freelance/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateFreelanceBid: (
+    bidId: number,
+    payload: {
+      status?: string;
+      proposal_text?: string;
+      proposed_rate?: string;
+      estimated_timeline?: string;
+      notes?: string;
+    }
+  ) =>
+    requestJson<FreelanceBidItem>(`/freelance/${bidId}`, {
+      method: "PATCH",
       body: JSON.stringify(payload),
     }),
 };

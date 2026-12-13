@@ -8,13 +8,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.agent.orchestrator import execute_daily_run
-from app.agent.tools.fetch import WebFetcher
+from app.agent.tools.fetch import FetchedJobPage, WebFetcher
 from app.agent.tools.mail import InboundMessage, LocalDraftEmailProvider
 from app.agent.tools.search import FixtureSearchProvider, JobSearchHit
 from app.config import Settings
 from app.db import Base
 from app.main import create_app
-from app.models import Application, CandidateProfile, Document, Email, EmailStatus, Job
+from app.models import Application, CandidateProfile, Document, Email, EmailStatus, Job, SearchLog
+from app.services.llm_client import GeminiClient
 
 
 SAMPLE_RESUME = """Aarav Sharma
@@ -81,8 +82,13 @@ def test_full_pipeline_draft_only_and_idempotency(test_settings: Settings) -> No
         ),
     ]
 
+    class _OfflineFetcher(WebFetcher):
+        def fetch_jd(self, url: str, fallback_text: str = "") -> FetchedJobPage:
+            return FetchedJobPage(url=url, jd_text=fallback_text)
+
     search = FixtureSearchProvider(hits)
     mail = LocalDraftEmailProvider()
+    offline_llm = GeminiClient(api_key="", model="")
 
     with app.state.session_factory() as db:
         db.add(
@@ -104,8 +110,10 @@ def test_full_pipeline_draft_only_and_idempotency(test_settings: Settings) -> No
             send_mode_override="DRAFT_ONLY",
             search_provider=search,
             mail_provider=mail,
-            fetcher=WebFetcher(),
+            fetcher=_OfflineFetcher(),
+            gemini=offline_llm,
         )
+        assert run1.errors_json == []
         assert run1.status == "COMPLETED"
         assert run1.counts_json["shortlisted"] == 1
         assert run1.counts_json["drafts"] == 1
@@ -120,14 +128,16 @@ def test_full_pipeline_draft_only_and_idempotency(test_settings: Settings) -> No
             send_mode_override="DRAFT_ONLY",
             search_provider=search,
             mail_provider=mail,
-            fetcher=WebFetcher(),
+            fetcher=_OfflineFetcher(),
+            gemini=offline_llm,
         )
         assert run2.status == "COMPLETED"
         assert db.execute(select(Job)).scalars().all().__len__() == 1
         assert db.execute(select(Application)).scalars().all().__len__() == 1
         assert db.execute(select(Email)).scalars().all().__len__() == 1
         docs = db.execute(select(Document)).scalars().all()
-        assert len(docs) >= 6
+        assert len(docs) >= 8
+        assert len(db.execute(select(SearchLog)).scalars().all()) >= 1
 
     # Verify approval send + dashboard + excel export + file download + reply sync via API
     with TestClient(app) as client:
@@ -137,7 +147,15 @@ def test_full_pipeline_draft_only_and_idempotency(test_settings: Settings) -> No
 
         detail = client.get(f"/api/v1/applications/{app_id}", headers=headers)
         assert detail.status_code == 200
-        doc_id = detail.json()["documents"][0]["id"]
+        detail_json = detail.json()
+        assert detail_json["tailoring_diff"]["fabrication_guard"] == "PASS"
+        assert len(detail_json["interview_prep"]["technical_questions"]) >= 10
+        assert len(detail_json["interview_prep"]["questions_to_ask"]) == 5
+        doc_id = detail_json["documents"][0]["id"]
+
+        search_log_resp = client.get("/api/v1/stats/search-log", headers=headers)
+        assert search_log_resp.status_code == 200
+        assert len(search_log_resp.json()) >= 1
 
         file_dl = client.get(f"/api/v1/files/{doc_id}", headers=headers)
         assert file_dl.status_code == 200
@@ -151,4 +169,7 @@ def test_full_pipeline_draft_only_and_idempotency(test_settings: Settings) -> No
 
         dash_resp = client.get("/api/v1/stats/dashboard", headers=headers)
         assert dash_resp.status_code == 200
-        assert dash_resp.json()["kpis"]["sent"] == 1
+        dash_json = dash_resp.json()
+        assert dash_json["kpis"]["sent"] == 1
+        assert len(dash_json["source_health"]) >= 1
+        assert "jobs" in dash_json["empty_state_reasons"]

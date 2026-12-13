@@ -1,0 +1,9 @@
+apiVersion: skaffold/v4beta7
+kind: Config
+metadata:
+  name: jobpilot-backend
+manifests:
+  rawYaml:
+    - deploy/cloudrun-backend.yaml
+deploy:
+  cloudrun: {}

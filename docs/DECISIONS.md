@@ -37,3 +37,9 @@ Record architectural choices, deviations from defaults, and build assumptions he
 - **Status:** Accepted
 - **Decision:** Frontend reads `X-API-Key` from `sessionStorage` entered via the UI modal rather than baking `VITE_API_KEY` into the frontend bundle.
 - **Reason:** Guarantees no backend secrets are ever embedded into static client JS assets while allowing authenticated file downloads (`Tracker.xlsx`, `/api/v1/files/{id}`) via `fetch` blob URLs.
+
+## ADR-007: OpenRouter Support & Node-side Vite Dev Proxy Auth
+- **Date:** 2026-12-10
+- **Status:** Accepted
+- **Decision:** Keep Google Gemini (`google-genai`) as the default SDK and add `OpenRouterClient` (`backend/app/services/llm_client.py`) selected via `LLM_PROVIDER` (`auto|gemini|openrouter`), `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, and `OPENROUTER_BASE_URL` in `.env` / `backend/.env`. Additionally, in `vite dev` (`frontend/vite.config.ts`), the Node.js proxy attaches `X-API-Key` from `backend/.env` when the browser request has no explicit `x-api-key` header.
+- **Reason:** Allows using any OpenRouter-hosted model strictly via `.env` without modifying code, and eliminates local dev 401 prompts in `vite dev` without ever embedding `API_KEY` into client-side JS bundles.

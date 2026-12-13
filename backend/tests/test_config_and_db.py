@@ -70,7 +70,7 @@ def test_alembic_baseline_upgrade_and_downgrade(
     alembic_cfg = Config(str(backend_root / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(backend_root / "alembic"))
 
-    command.upgrade(alembic_cfg, "head")
+    command.upgrade(alembic_cfg, "0001_baseline")
     engine = create_db_engine(f"sqlite:///{db_file.as_posix()}")
     with engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()

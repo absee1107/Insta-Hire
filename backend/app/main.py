@@ -11,9 +11,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.applications import router as applications_router
+from app.api.deploy import router as deploy_router
 from app.api.emails import emails_router, files_router, replies_router
+from app.api.freelance import router as freelance_router
 from app.api.health import router as health_router
+from app.api.insights import router as insights_router
 from app.api.jobs import router as jobs_router
+from app.api.learning import router as learning_router
 from app.api.resumes import router as resumes_router
 from app.api.runs import router as runs_router
 from app.api.settings import router as settings_router
@@ -96,9 +100,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.engine = engine
     application.state.session_factory = session_factory
 
+    if resolved_settings.app_env != "test":
+        from pathlib import Path
+        from alembic import command
+        from alembic.config import Config
+
+        backend_root = Path(__file__).resolve().parents[1]
+        alembic_ini = backend_root / "alembic.ini"
+        if alembic_ini.exists():
+            cfg = Config(str(alembic_ini))
+            cfg.set_main_option("script_location", str(backend_root / "alembic"))
+            cfg.set_main_option("sqlalchemy.url", resolved_settings.database_url)
+            command.upgrade(cfg, "head")
+
+        # Release any orphaned lock left by a crashed/restarted server process
+        from app.models import Run, RunLock
+        from app.utils.time_ist import utc_now_iso
+
+        with session_factory() as db:
+            lock = db.get(RunLock, 1)
+            if lock is not None and lock.is_locked:
+                if lock.run_id is not None:
+                    holder = db.get(Run, lock.run_id)
+                    if holder is not None and holder.status == "RUNNING":
+                        holder.status = "FAILED"
+                        holder.finished_at = utc_now_iso()
+                        holder.errors_json = list(holder.errors_json or []) + [
+                            "Server restarted while run was in progress; lock released."
+                        ]
+                lock.is_locked = False
+                lock.run_id = None
+                lock.acquired_at = None
+                db.commit()
+
+    cors_origins = [resolved_settings.frontend_origin]
+    if resolved_settings.app_env == "development" and "http://127.0.0.1:5173" not in cors_origins:
+        cors_origins.append("http://127.0.0.1:5173")
+
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=[resolved_settings.frontend_origin],
+        allow_origins=cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -116,6 +157,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(settings_router, prefix="/api/v1")
     application.include_router(stats_router, prefix="/api/v1")
     application.include_router(exports_router, prefix="/api/v1")
+    application.include_router(insights_router, prefix="/api/v1")
+    application.include_router(learning_router, prefix="/api/v1")
+    application.include_router(freelance_router, prefix="/api/v1")
+    application.include_router(deploy_router, prefix="/api/v1")
 
     return application
 

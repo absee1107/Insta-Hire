@@ -1,0 +1,27 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-t"
+      - "us-central1-docker.pkg.dev/$PROJECT_ID/jobpilot-repo/jobpilot-backend:$SHORT_SHA"
+      - "./backend"
+
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "push"
+      - "us-central1-docker.pkg.dev/$PROJECT_ID/jobpilot-repo/jobpilot-backend:$SHORT_SHA"
+
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    entrypoint: "gcloud"
+    args:
+      - "deploy"
+      - "releases"
+      - "create"
+      - "rel-$SHORT_SHA"
+      - "--project=$PROJECT_ID"
+      - "--region=us-central1"
+      - "--delivery-pipeline=jobpilot-pipeline"
+      - "--images=jobpilot-backend=us-central1-docker.pkg.dev/$PROJECT_ID/jobpilot-repo/jobpilot-backend:$SHORT_SHA"
+
+images:
+  - "us-central1-docker.pkg.dev/$PROJECT_ID/jobpilot-repo/jobpilot-backend:$SHORT_SHA"

@@ -1,17 +1,24 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { NavLink } from "react-router-dom";
 import {
+  BookOpen,
   Briefcase,
   CheckSquare,
   FileSpreadsheet,
   FileText,
+  HandCoins,
   History,
+  Home,
   Inbox,
   KeyRound,
   LayoutDashboard,
   ListChecks,
+  Mic,
   Moon,
+  Plus,
   Settings,
+  Sparkles,
   Sun,
 } from "lucide-react";
 import { downloadProtectedFile, getStoredApiKey, setStoredApiKey } from "../api/client";
@@ -25,14 +32,25 @@ const NAV_ITEMS = [
   { to: "/replies", label: "Replies", icon: Inbox },
   { to: "/resumes", label: "Resumes", icon: FileText },
   { to: "/runs", label: "Run History", icon: History },
+  { to: "/interview-coach", label: "Interview Coach", icon: Mic },
+  { to: "/story-bank", label: "Story Bank", icon: Sparkles },
+  { to: "/learning-hub", label: "Learning Hub", icon: BookOpen },
+  { to: "/freelance", label: "Freelance Bids", icon: HandCoins },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
 export function Layout({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
   const { pushToast } = useToast();
   const [dark, setDark] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState(() => getStoredApiKey());
   const [showKeyModal, setShowKeyModal] = useState(false);
+
+  useEffect(() => {
+    const onOpen = () => setShowKeyModal(true);
+    window.addEventListener("jobpilot:open-api-key-modal", onOpen);
+    return () => window.removeEventListener("jobpilot:open-api-key-modal", onOpen);
+  }, []);
 
   const toggleDark = () => {
     const next = !dark;
@@ -49,28 +67,75 @@ export function Layout({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const handleMasterExcelExport = async () => {
+    try {
+      await downloadProtectedFile("/exports/master-tracker.xlsx", "Job_Master_Tracker.xlsx");
+      pushToast("Synced & downloaded Job_Master_Tracker.xlsx", "success");
+    } catch {
+      pushToast("Master Excel sync failed. Check API key in Settings.", "error");
+    }
+  };
+
   const handleSaveApiKey = (e: React.FormEvent) => {
     e.preventDefault();
     setStoredApiKey(apiKeyInput);
     setShowKeyModal(false);
+    void queryClient.invalidateQueries();
     pushToast("API key stored for this browser session.", "success");
   };
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row">
-      <aside className="w-full md:w-64 bg-white dark:bg-slate-900 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 flex flex-col">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#F3F0FF] dark:bg-[#0F0E17]">
+      {/* Mobile Compact Header */}
+      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-white/95 dark:bg-[#171525]/95 backdrop-blur border-b border-[#A29BFE]/20 shadow-soft">
+        <div className="flex items-center gap-2">
+          <div className="h-8 w-8 rounded-xl bg-[#6C5CE7] text-white font-extrabold text-xs flex items-center justify-center shadow-purple">
+            JP
+          </div>
           <div>
-            <h1 className="text-lg font-bold tracking-tight text-brand-600 dark:text-brand-500">
-              JobPilot
-            </h1>
-            <p className="text-xs text-slate-500">India Autonomous Job Console</p>
+            <span className="font-bold text-sm text-[#6C5CE7] dark:text-[#A29BFE]">JobPilot</span>
+            <p className="text-[10px] text-[#636E72]">Jobspot AI Workspace</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void handleExcelExport()}
+            title="Download Excel Tracker"
+            className="p-2 rounded-full bg-[#55EFC4]/25 text-[#007B5E] dark:text-[#55EFC4]"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleDark}
+            aria-label="Toggle dark mode mobile"
+            className="p-2 rounded-full hover:bg-[#F3F0FF] dark:hover:bg-[#29234A]"
+          >
+            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:w-64 bg-white dark:bg-[#171525] border-r border-[#A29BFE]/25 flex-col shrink-0 shadow-soft">
+        <div className="px-5 py-5 border-b border-[#A29BFE]/20 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-xl bg-[#6C5CE7] text-white font-extrabold text-sm flex items-center justify-center shadow-purple">
+              JP
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-[#6C5CE7] dark:text-[#A29BFE]">
+                JobPilot
+              </h1>
+              <p className="text-[11px] text-[#636E72] dark:text-slate-400">Jobspot AI Copilot</p>
+            </div>
           </div>
           <button
             type="button"
             onClick={toggleDark}
             aria-label="Toggle dark mode"
-            className="p-2 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-2 rounded-full hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] text-[#636E72]"
           >
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
@@ -83,10 +148,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
               to={to}
               end={to === "/"}
               className={({ isActive }) =>
-                `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                `flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all ${
                   isActive
-                    ? "bg-brand-50 text-brand-700 dark:bg-brand-700/20 dark:text-brand-500"
-                    : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    ? "bg-[#6C5CE7] text-white shadow-purple"
+                    : "text-[#2D3436] dark:text-slate-300 hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] hover:text-[#6C5CE7]"
                 }`
               }
             >
@@ -96,19 +161,27 @@ export function Layout({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
 
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="p-3.5 border-t border-[#A29BFE]/20 space-y-2">
           <button
             type="button"
             onClick={() => void handleExcelExport()}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 text-sm font-medium"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#00B894] hover:bg-[#00A383] text-white px-4 py-2 text-xs font-semibold shadow-soft transition"
           >
             <FileSpreadsheet className="h-4 w-4" />
             <span>Download Excel</span>
           </button>
           <button
             type="button"
+            onClick={() => void handleMasterExcelExport()}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-[#00B894]/50 text-[#007B5E] dark:text-[#55EFC4] px-3 py-1.5 text-xs font-semibold hover:bg-[#55EFC4]/15 transition"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            <span>Master Excel Log</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setShowKeyModal(true)}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-[#6C5CE7]/40 text-[#6C5CE7] dark:text-[#A29BFE] px-3 py-1.5 text-xs font-semibold hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] transition"
           >
             <KeyRound className="h-3.5 w-3.5" />
             <span>{getStoredApiKey() ? "API Key Set" : "Set API Key"}</span>
@@ -116,7 +189,66 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      <main className="flex-1 p-4 md:p-8 max-w-7xl w-full mx-auto">{children}</main>
+      <main className="flex-1 p-4 md:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto">{children}</main>
+
+      {/* Mobile Floating Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile Navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#171525]/95 backdrop-blur border-t border-[#A29BFE]/25 shadow-[0_-8px_20px_rgba(108,92,231,0.08)] px-3 py-2 flex items-center justify-around"
+      >
+        <NavLink
+          to="/"
+          end
+          className={({ isActive }) =>
+            `flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+              isActive ? "text-[#6C5CE7]" : "text-[#636E72]"
+            }`
+          }
+        >
+          <Home className="h-5 w-5" />
+          <span>Home</span>
+        </NavLink>
+        <NavLink
+          to="/applications"
+          className={({ isActive }) =>
+            `flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+              isActive ? "text-[#6C5CE7]" : "text-[#636E72]"
+            }`
+          }
+        >
+          <ListChecks className="h-5 w-5" />
+          <span>Tracker</span>
+        </NavLink>
+        <NavLink
+          to="/jobs"
+          aria-label="Explore Jobs Action"
+          className="-mt-7 h-12 w-12 rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white flex items-center justify-center shadow-purple-lg border-4 border-[#F3F0FF] dark:border-[#0F0E17]"
+        >
+          <Plus className="h-5 w-5" />
+        </NavLink>
+        <NavLink
+          to="/interview-coach"
+          className={({ isActive }) =>
+            `flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+              isActive ? "text-[#6C5CE7]" : "text-[#636E72]"
+            }`
+          }
+        >
+          <Mic className="h-5 w-5" />
+          <span>Practice</span>
+        </NavLink>
+        <NavLink
+          to="/learning-hub"
+          className={({ isActive }) =>
+            `flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+              isActive ? "text-[#6C5CE7]" : "text-[#636E72]"
+            }`
+          }
+        >
+          <BookOpen className="h-5 w-5" />
+          <span>Study</span>
+        </NavLink>
+      </nav>
 
       {showKeyModal && (
         <div
@@ -126,30 +258,32 @@ export function Layout({ children }: { children: React.ReactNode }) {
         >
           <form
             onSubmit={handleSaveApiKey}
-            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 p-6 shadow-xl border border-slate-200 dark:border-slate-800 space-y-4"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#171525] p-6 shadow-purple-lg border border-[#A29BFE]/30 space-y-4"
           >
-            <h2 className="text-base font-semibold">Enter Backend X-API-Key</h2>
-            <p className="text-xs text-slate-500">
-              Stored only in sessionStorage for this tab; never persisted in source code.
+            <h2 className="text-base font-semibold text-[#2D3436] dark:text-white">
+              Enter Backend X-API-Key
+            </h2>
+            <p className="text-xs text-[#636E72] dark:text-slate-400">
+              Stored locally in your browser to authenticate requests to the backend.
             </p>
             <input
               type="password"
               value={apiKeyInput}
               onChange={(e) => setApiKeyInput(e.target.value)}
               placeholder="Paste API_KEY from .env"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-sm"
+              className="w-full rounded-xl bg-[#F8F9FA] dark:bg-[#0F0E17] border border-[#E2E8F0] dark:border-slate-700 px-3 py-2.5 text-sm focus:outline-none focus:border-[#6C5CE7]"
             />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowKeyModal(false)}
-                className="rounded-lg px-3 py-1.5 text-sm border border-slate-300 dark:border-slate-700"
+                className="rounded-full px-4 py-1.5 text-xs font-semibold border border-[#6C5CE7]/40 text-[#6C5CE7]"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-lg px-4 py-1.5 text-sm bg-brand-600 text-white font-medium"
+                className="rounded-full px-5 py-1.5 text-xs bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white font-semibold shadow-purple"
               >
                 Save
               </button>

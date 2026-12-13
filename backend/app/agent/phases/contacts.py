@@ -43,7 +43,11 @@ def run_contacts(ctx: RunContext) -> list[tuple[Application, Contact | None]]:
             contact_id=contact.id if contact else None,
             status=ApplicationStatus.DRAFTED,
             portal_apply=portal_status,
-            remarks="Portal apply needed" if portal_status == PortalApplyStatus.MANUAL_NEEDED else "",
+            remarks=(
+                "Needs_Manual_Review_Email (Portal apply needed)"
+                if contact is None
+                else ("Portal apply needed" if portal_status == PortalApplyStatus.MANUAL_NEEDED else "")
+            ),
         )
         ctx.db.add(app)
         ctx.db.flush()

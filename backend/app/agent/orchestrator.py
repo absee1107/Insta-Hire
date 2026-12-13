@@ -21,7 +21,7 @@ from app.agent.tools.search import SearchProvider, build_search_provider
 from app.config import Settings
 from app.models import Run
 from app.repositories import release_run_lock
-from app.services.gemini_client import GeminiClient
+from app.services.llm_client import LLMClient, build_llm_client
 from app.utils.logging import run_id_var
 from app.utils.time_ist import utc_now_iso
 
@@ -35,7 +35,7 @@ def execute_daily_run(
     search_provider: SearchProvider | None = None,
     mail_provider: EmailProvider | None = None,
     fetcher: WebFetcher | None = None,
-    gemini: GeminiClient | None = None,
+    gemini: LLMClient | None = None,
 ) -> Run:
     """Execute Phases 0-10 end-to-end and always release the DB run lock."""
     run = Run(started_at=utc_now_iso(), status="RUNNING", counts_json={}, errors_json=[])
@@ -56,11 +56,7 @@ def execute_daily_run(
         ),
         mail_provider=mail_provider or build_email_provider(settings),
         fetcher=fetcher or WebFetcher(),
-        gemini=gemini
-        or GeminiClient(
-            api_key=settings.gemini_api_key.get_secret_value(),
-            model=settings.gemini_model,
-        ),
+        gemini=gemini or build_llm_client(settings),
     )
 
     try:

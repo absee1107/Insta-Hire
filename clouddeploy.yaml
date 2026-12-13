@@ -1,0 +1,39 @@
+apiVersion: deploy.cloud.google.com/v1
+kind: DeliveryPipeline
+metadata:
+  name: jobpilot-pipeline
+description: JobPilot delivery pipeline to Cloud Run (dev-env -> prod-env)
+serialPipeline:
+  stages:
+    - targetId: dev-env
+      profiles: []
+    - targetId: prod-env
+      profiles: []
+---
+apiVersion: deploy.cloud.google.com/v1
+kind: Target
+metadata:
+  name: dev-env
+description: JobPilot Cloud Run Dev Environment
+requireApproval: false
+executionConfigs:
+  - usages:
+      - RENDER
+      - DEPLOY
+    serviceAccount: jobpilot-deploy-sa@project-5a8ddd45-8003-48cf-807.iam.gserviceaccount.com
+run:
+  location: projects/project-5a8ddd45-8003-48cf-807/locations/us-central1
+---
+apiVersion: deploy.cloud.google.com/v1
+kind: Target
+metadata:
+  name: prod-env
+description: JobPilot Cloud Run Production Environment
+requireApproval: true
+executionConfigs:
+  - usages:
+      - RENDER
+      - DEPLOY
+    serviceAccount: jobpilot-deploy-sa@project-5a8ddd45-8003-48cf-807.iam.gserviceaccount.com
+run:
+  location: projects/project-5a8ddd45-8003-48cf-807/locations/us-central1

@@ -1,0 +1,24 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: jobpilot-backend
+spec:
+  template:
+    spec:
+      containers:
+        - image: jobpilot-backend
+          ports:
+            - containerPort: 8000
+          env:
+            - name: APP_ENV
+              value: production
+            - name: TZ
+              value: Asia/Kolkata
+            - name: SEND_MODE
+              value: DRAFT_ONLY
+            - name: DATA_DIR
+              value: /app/data
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi

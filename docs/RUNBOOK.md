@@ -3,9 +3,12 @@
 ## 1. Initial Setup
 
 ```bash
-cp .env.example .env
-# Edit .env and set API_KEY (required), GEMINI_API_KEY, GEMINI_MODEL, and mail settings.
-# Keep SEND_MODE=DRAFT_ONLY until you verify your Facts Ledger and drafts.
+1. Copy `.env.example` to `.env` (and optionally `backend/.env` and `frontend/.env`).
+2. Set `API_KEY` to a strong local token (the backend fails fast if `API_KEY` is missing or blank).
+3. Configure your LLM strictly in `.env` / `backend/.env`:
+   - **Gemini:** set `GEMINI_API_KEY` and `GEMINI_MODEL` (with `LLM_PROVIDER=gemini` or `auto`).
+   - **OpenRouter:** set `LLM_PROVIDER=openrouter` (or `auto`), `OPENROUTER_API_KEY`, and `OPENROUTER_MODEL` (e.g., `google/gemini-2.5-flash`, `openai/gpt-4o-mini`).
+4. Keep `SEND_MODE=DRAFT_ONLY` until you verify your Facts Ledger and drafts.
 ```
 
 ## 2. Running with Docker Compose

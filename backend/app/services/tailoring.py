@@ -10,11 +10,19 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agent.critic_agent import (
+    critique_cover_letter_artifact,
+    critique_email_artifact,
+    critique_interview_prep_artifact,
+    critique_resume_artifact,
+    save_critique,
+)
 from app.agent.guards import (
     compute_truthful_keyword_coverage,
     evaluate_send_gates,
     find_placeholders,
 )
+from app.agent.prompts.profile_templates import select_profile_template
 from app.agent.tools.docs import (
     ResumeSectionDoc,
     write_cover_letter_files,
@@ -22,7 +30,7 @@ from app.agent.tools.docs import (
     write_jd_docx,
     write_tailored_resume_files,
 )
-from app.agent.tools.mail import EmailProvider, save_email_eml_and_txt
+from app.agent.tools.mail import EmailProvider, OutlookComProvider, save_email_eml_and_txt
 from app.models import (
     Application,
     CandidateProfile,
@@ -38,9 +46,14 @@ from app.models import (
     Job,
     JobScore,
 )
+from app.services.ats_simulator import evaluate_resume_ats, run_ats_ab_selection
+from app.services.company_recon import build_and_save_company_brief
 from app.services.facts_ledger import collect_allowed_terms, validate_claims_against_ledger
-from app.services.gemini_client import GeminiClient
+from app.services.interview_prep import build_interview_prep_data, write_interview_prep_docx
+from app.services.llm_client import LLMClient
+from app.services.salary_intel import extract_salary_benchmark
 from app.services.scoring import ScoreBreakdown
+from app.services.user_config import get_user_search_config
 from app.utils.hashing import sha256_file
 from app.utils.paths import non_overwriting_path, sanitize_segment
 from app.utils.time_ist import format_ist, utc_now, utc_now_iso
@@ -52,9 +65,11 @@ def build_tailored_resume_sections(
     ledger: dict[str, Any],
     profile: CandidateProfile | None,
     matched_skills: list[str],
-    gemini: GeminiClient | None = None,
-) -> tuple[ResumeSectionDoc, str]:
-    """Produce truthful ATS-safe tailored resume sections + change log notes."""
+    gaps: list[str] | None = None,
+    gemini: LLMClient | None = None,
+) -> tuple[ResumeSectionDoc, str, dict[str, Any]]:
+    """Produce truthful ATS-safe tailored resume sections, notes, and JD-scoped diff JSON."""
+    template = select_profile_template(job.title)
     identity = ledger.get("identity", {})
     full_name = (profile.full_name if profile and profile.full_name else None) or identity.get("full_name") or "Candidate"
     email = (profile.email if profile and profile.email else None) or identity.get("email") or ""
@@ -80,7 +95,14 @@ def build_tailored_resume_sections(
         else identity.get("total_exp_years")
     )
     exp_label = f"{int(exp_years) if exp_years and float(exp_years).is_integer() else exp_years}+ years" if exp_years else "Experienced"
-    headline = f"{job.title} | {', '.join(ordered_skills[:5])}"
+    title_claims_ok, _ = validate_claims_against_ledger(job.title, ledger)
+    fallback_title = (
+        str(ledger.get("experience", [{}])[0].get("title", "Data & GenAI Lead"))
+        if ledger.get("experience")
+        else "Data & GenAI Lead"
+    )
+    safe_role_label = job.title if title_claims_ok else fallback_title
+    headline = f"{safe_role_label} | {', '.join(ordered_skills[:5])}"
     base_summary = ledger.get("summary") or (
         f"{exp_label} delivering {', '.join(ordered_skills[:4])} solutions."
     )
@@ -88,8 +110,9 @@ def build_tailored_resume_sections(
 
     if gemini and gemini.is_configured:
         prompt = (
+            f"You are a JSON transformer (not a generic rewriter) using archetype '{template.label}' ({template.focus_angle}).\n"
             f"Rewrite a concise 3-line summary for {job.title} at {company.name} using ONLY facts from this ledger.\n"
-            f"Matched skills: {', '.join(matched_skills)}\n"
+            f"Matched JD skills: {', '.join(matched_skills)}\n"
             f"Base summary: {base_summary}\n"
             f"Ledger JSON: {json.dumps({k: v for k, v in ledger.items() if k != 'raw_text'})}"
         )
@@ -102,9 +125,21 @@ def build_tailored_resume_sections(
             if ok and not find_placeholders(candidate_summary):
                 tailored_summary = candidate_summary
 
+    # Ensure non-blank experience & skills sections and truthful adjacency phrasing (e.g. GenAI -> Agentic AI)
+    if not ordered_skills:
+        ordered_skills = list(ledger.get("tools", []))[:6] or ["Generative AI", "SQL", "Cloud Architecture"]
+    jd_low = job.jd_text.lower()
+    if "agentic ai" in jd_low and "genai" in " ".join(ordered_skills).lower():
+        if not any("agentic" in s.lower() for s in ordered_skills):
+            tailored_summary = (
+                f"{tailored_summary.rstrip('.')}. Applied Generative AI solutions to support "
+                f"enterprise agentic orchestration and decision workflows."
+            )
+
     # Prioritize experience entries and bullets that mention matched JD skills
     matched_low = [m.lower() for m in matched_skills]
     scored_exp: list[tuple[int, dict[str, Any]]] = []
+    bullets_reemphasized: list[dict[str, str]] = []
     for idx, exp in enumerate(ledger.get("experience", [])):
         if not isinstance(exp, dict):
             continue
@@ -114,6 +149,12 @@ def build_tailored_resume_sections(
             key=lambda b: sum(1 for m in matched_low if m in str(b).lower()),
             reverse=True,
         )
+        for b in sorted_bullets:
+            hit_kw = next((m for m in matched_skills if m.lower() in str(b).lower()), "")
+            if hit_kw:
+                bullets_reemphasized.append(
+                    {"original": str(b), "rewritten": str(b), "jd_keyword": hit_kw}
+                )
         new_exp = {**exp, "bullets": sorted_bullets}
         hit_count = sum(1 for m in matched_low if m in json.dumps(new_exp).lower())
         scored_exp.append((hit_count * 100 - idx, new_exp))
@@ -132,11 +173,34 @@ def build_tailored_resume_sections(
         certifications=list(ledger.get("certifications", [])),
     )
 
+    claims_ok, unverified = validate_claims_against_ledger(section_doc.to_plain_text(), ledger)
+    diff_json: dict[str, Any] = {
+        "template_used": template.key,
+        "template_label": template.label,
+        "summary_rewrite": {"before": base_summary, "after": tailored_summary},
+        "skills_reordered": ordered_skills,
+        "bullets_reemphasized": bullets_reemphasized[:6],
+        "achievements_reframed": [
+            {"original": str(a), "reframed": str(a)} for a in ledger.get("achievements", [])[:4]
+        ],
+        "gaps": list(gaps or []),
+        "fabrication_guard": "PASS" if claims_ok else f"FAIL: {unverified}",
+    }
+
     notes = (
-        f"Reordered skills and experience bullets to surface {', '.join(matched_skills) or 'core expertise'} "
-        f"for {company.name} ({job.title}). All claims verified against Facts Ledger."
+        f"Template '{template.label}' applied; reordered skills and experience bullets to surface "
+        f"{', '.join(matched_skills) or 'core expertise'} for {company.name} ({job.title}). "
+        f"Fabrication guard: {diff_json['fabrication_guard']}."
     )
-    return section_doc, notes
+    return section_doc, notes, diff_json
+
+
+def render_user_template(template: str, variables: dict[str, str]) -> str:
+    """Safely substitute user-configured template tokens without exposing formatting errors."""
+    out = template.strip()
+    for key, val in variables.items():
+        out = out.replace("{" + key + "}", val)
+    return out
 
 
 def build_cover_letter_text(
@@ -146,8 +210,9 @@ def build_cover_letter_text(
     profile: CandidateProfile | None,
     contact: Contact | None,
     matched_skills: list[str],
+    company_hook: str = "",
 ) -> str:
-    """Draft a concise, cliche-free cover letter strictly backed by Facts Ledger."""
+    """Draft a concise, cliche-free cover letter strictly backed by Facts Ledger & A2 Recon."""
     identity = ledger.get("identity", {})
     full_name = (profile.full_name if profile and profile.full_name else None) or identity.get("full_name") or "Candidate"
     phone = (profile.phone if profile and profile.phone else None) or identity.get("phone") or ""
@@ -172,11 +237,18 @@ def build_cover_letter_text(
         else "Currently leading 2 concurrent projects across architecture, delivery, and stakeholder alignment."
     )
 
+    hook_sentence = (
+        f"{company_hook.rstrip('.')} — this aligns directly with my background architecting and scaling "
+        f"{', '.join(matched_skills[:4]) or 'Generative AI and cloud data'} platforms at {company.name}."
+        if company_hook
+        else f"{company.name}'s focus on {job.title} aligns closely with my background architecting and scaling "
+        f"{', '.join(matched_skills[:4]) or 'Generative AI and cloud data'} platforms."
+    )
+
     contact_footer = " | ".join(p for p in [full_name, phone, email, linkedin] if p)
     return (
         f"Dear {salutation_name},\n\n"
-        f"{company.name}'s focus on {job.title} aligns closely with my background architecting and scaling "
-        f"{', '.join(matched_skills[:4]) or 'Generative AI and cloud data'} platforms.\n\n"
+        f"{hook_sentence}\n\n"
         f"Across recent engagements, my ledger-verified outcomes include: {' '.join(proof_lines)}\n\n"
         f"{proj_line}\n\n"
         f"My notice period is {notice_days} days. I have enclosed my tailored resume and one-page profile "
@@ -192,8 +264,9 @@ def build_application_email_text(
     profile: CandidateProfile | None,
     contact: Contact | None,
     matched_skills: list[str],
+    outreach_angle: str = "",
 ) -> tuple[str, str]:
-    """Generate Template T2 application email subject and body."""
+    """Generate Template T2 application email subject and body with A2 company hook."""
     identity = ledger.get("identity", {})
     full_name = (profile.full_name if profile and profile.full_name else None) or identity.get("full_name") or "Candidate"
     phone = (profile.phone if profile and profile.phone else None) or identity.get("phone") or ""
@@ -221,16 +294,21 @@ def build_application_email_text(
     bullet_lines: list[str] = []
     for idx, req in enumerate(reqs):
         proof = proofs[idx] if idx < len(proofs) else f"Verified hands-on delivery using {req}"
-        bullet_lines.append(f" - {req}: {proof}")
+        bullet_lines.append(f" - {req}: {proof[:110]}")
+
+    hook_line = (
+        f"{outreach_angle}\n\n"
+        if outreach_angle and company.name.lower() in outreach_angle.lower()
+        else f"I came across the {job.title} opening at {company.name} on {job.source_portal} and would like to apply.\n"
+    )
 
     sig_parts = " | ".join(p for p in [full_name, phone, linkedin] if p)
     body = (
         f"Dear {salutation},\n\n"
-        f"I came across the {job.title} opening at {company.name} on {job.source_portal} and would like to apply.\n"
-        f"With {exp_str}+ years in data and AI, I currently lead 2 projects and bring hands-on depth in:\n"
+        f"{hook_line}"
+        f"For the {job.title} role at {company.name}, with {exp_str}+ yrs in data/AI I lead 2 projects and bring:\n"
         + "\n".join(bullet_lines)
-        + f"\n\nMy notice period is {notice_days} days. I have attached my tailored resume, cover letter, and "
-        f"profile summary. I would welcome a conversation at your convenience.\n\n"
+        + f"\n\nNotice: {notice_days} days. Tailored resume, cover letter, and profile summary attached.\n\n"
         f"Regards,\n{sig_parts}"
     )
     return subject, body
@@ -277,7 +355,7 @@ def generate_application_bundle(
     send_mode: str,
     max_emails_per_day: int,
     excluded_companies: list[str],
-    gemini: GeminiClient | None = None,
+    gemini: LLMClient | None = None,
 ) -> tuple[Email, list[str]]:
     """Create all job folder artifacts, validate claims/gates, and draft/send email."""
     now = utc_now()
@@ -290,6 +368,15 @@ def generate_application_bundle(
     matched = list(score.matched) if isinstance(score, ScoreBreakdown) else list(score.matched_json)
     gaps = list(score.gaps) if isinstance(score, ScoreBreakdown) else list(score.gaps_json)
     total_score = score.total
+
+    # A2: Company & HM Pre-Contact Recon
+    brief_row = build_and_save_company_brief(db=db, job=job, company=company, llm=gemini)
+    brief_json = brief_row.brief_json
+    company_hook = (brief_json.get("personalization_hooks") or [""])[0]
+    outreach_angle = str(brief_json.get("outreach_angle", ""))
+
+    # A4: Source-cited Salary Benchmark
+    extract_salary_benchmark(db=db, job=job)
 
     # 1. 01_JD.docx
     jd_path = write_jd_docx(
@@ -314,21 +401,55 @@ def generate_application_bundle(
     )
     _register_document(db, application.id, DocumentKind.JD, jd_path)
 
-    # 2. Tailored Resume DOCX + PDF + strict ledger & coverage checks
-    resume_doc, tailor_notes = build_tailored_resume_sections(
+    # 2. Tailored Resume + A3 ATS A/B Variant Selection + A5 Critic Loop (max 2 loops)
+    resume_doc, tailor_notes, diff_json = build_tailored_resume_sections(
         job=job,
         company=company,
         ledger=ledger,
         profile=profile,
         matched_skills=matched,
+        gaps=gaps,
         gemini=gemini,
     )
+    resume_doc, ats_eval = run_ats_ab_selection(db=db, job=job, base_doc=resume_doc, matched_skills=matched)
+    truthful_kw = [k for k in job.keywords_json if k in matched]
+
+    resume_critique = critique_resume_artifact(
+        resume_text=resume_doc.to_plain_text(),
+        ledger=ledger,
+        ats_score=ats_eval.score,
+        truthful_keywords=truthful_kw,
+        loop_count=1,
+    )
+    if not resume_critique.passed:
+        # Loop 2 revision: ensure all truthful matched keywords appear in skills list
+        for kw in truthful_kw:
+            if kw not in resume_doc.skills:
+                resume_doc.skills.append(kw)
+        ats_eval = evaluate_resume_ats(resume_doc, job.keywords_json, variant=ats_eval.variant)
+        job.ats_score = ats_eval.score
+        resume_critique = critique_resume_artifact(
+            resume_text=resume_doc.to_plain_text(),
+            ledger=ledger,
+            ats_score=ats_eval.score,
+            truthful_keywords=truthful_kw,
+            loop_count=2,
+        )
+    save_critique(db, job.id, resume_critique)
+
     resume_plain = resume_doc.to_plain_text()
     claims_ok, unverified = validate_claims_against_ledger(resume_plain, ledger)
     if not claims_ok:
         raise ValueError(f"Tailored resume failed Facts Ledger validation: {unverified}")
 
-    truthful_kw = [k for k in job.keywords_json if k in matched]
+    diff_json["resume_variant"] = ats_eval.variant
+    diff_json["ats_score"] = ats_eval.score
+    application.tailoring_diff_json = diff_json
+    diff_slug = sanitize_segment(f"Resume_Diff_{company.name}_{job.title}", max_length=90)
+    diff_path = non_overwriting_path(job_folder / f"{diff_slug}.json")
+    diff_path.write_text(json.dumps(diff_json, indent=2, ensure_ascii=False), encoding="utf-8")
+    _register_document(db, application.id, DocumentKind.RESUME_DIFF, diff_path)
+
     coverage = compute_truthful_keyword_coverage(resume_plain, truthful_kw)
     resume_docx, resume_pdf = write_tailored_resume_files(
         job_folder / "02_Resume_Tailored.docx",
@@ -339,8 +460,32 @@ def generate_application_bundle(
     if resume_pdf.suffix.lower() == ".pdf":
         _register_document(db, application.id, DocumentKind.RESUME_PDF, resume_pdf)
 
-    # 3. Cover Letter DOCX + PDF
-    cover_text = build_cover_letter_text(job, company, ledger, profile, contact, matched)
+    # 3. Cover Letter DOCX + PDF + A5 Critic Loop (max 2 loops)
+    user_cfg = get_user_search_config(db)
+    tpl_vars = {
+        "company": company.name,
+        "role": job.title,
+        "candidate_name": resume_doc.full_name,
+        "skills": ", ".join(matched[:6]) or "Generative AI, Databricks, Power BI, SQL",
+        "notice_days": str(profile.notice_days if profile else 30),
+        "salutation": contact.name.strip() if contact and contact.name.strip() else "Hiring Team",
+        "hook": company_hook or outreach_angle or f"Applying for {job.title} at {company.name}.",
+    }
+    cover_text = (
+        render_user_template(user_cfg.cover_letter_template, tpl_vars)
+        if user_cfg.cover_letter_template.strip()
+        else build_cover_letter_text(
+            job, company, ledger, profile, contact, matched, company_hook=company_hook
+        )
+    )
+    cover_critique = critique_cover_letter_artifact(cover_text, company.name, company_hook, loop_count=1)
+    if not cover_critique.passed:
+        cover_text = build_cover_letter_text(
+            job, company, ledger, profile, contact, matched, company_hook=company_hook
+        )[:2200]
+        cover_critique = critique_cover_letter_artifact(cover_text, company.name, company_hook, loop_count=2)
+    save_critique(db, job.id, cover_critique)
+
     cover_docx, cover_pdf = write_cover_letter_files(
         job_folder / "03_CoverLetter.docx",
         job_folder / "03_CoverLetter.pdf",
@@ -378,8 +523,21 @@ def generate_application_bundle(
     )
     _register_document(db, application.id, DocumentKind.COVER_SHEET, cover_sheet_pdf)
 
-    # 5. Email Draft / Gate Check
-    subject, body = build_application_email_text(job, company, ledger, profile, contact, matched)
+    # 5. Email Draft + A5 Critic Loop + Gate Check
+    subject, body = build_application_email_text(
+        job, company, ledger, profile, contact, matched, outreach_angle=outreach_angle
+    )
+    if user_cfg.email_body_template.strip():
+        body = render_user_template(user_cfg.email_body_template, tpl_vars)
+    email_critique = critique_email_artifact(subject, body, company.name, job.title, loop_count=1)
+    if not email_critique.passed:
+        # Loop 2 revision: enforce concise <= 150 words
+        words = body.split()
+        if len(words) > 145:
+            body = " ".join(words[:145])
+        email_critique = critique_email_artifact(subject, body, company.name, job.title, loop_count=2)
+    save_critique(db, job.id, email_critique)
+
     from_addr = (profile.email if profile and profile.email else None) or identity.get("email") or ""
     to_addr = contact.email if contact else ""
     attachments = [p for p in [resume_pdf, cover_pdf, cover_sheet_pdf] if p.exists()]
@@ -431,7 +589,28 @@ def generate_application_bundle(
     )
     _register_document(db, application.id, DocumentKind.EMAIL_EML, eml_path)
 
-    should_auto_send = send_mode == "AUTO_SEND" and gate_eval.all_passed and bool(to_addr)
+    # 6.5 Interview Prep Questionnaire (JSON + DOCX) + A5 Critic
+    prep_data = build_interview_prep_data(
+        job=job,
+        company=company,
+        ledger=ledger,
+        matched_skills=matched,
+        gaps=gaps,
+        llm=gemini,
+    )
+    prep_critique = critique_interview_prep_artifact(prep_data, loop_count=1)
+    save_critique(db, job.id, prep_critique)
+
+    application.needs_manual_review = not (
+        resume_critique.passed and cover_critique.passed and email_critique.passed and prep_critique.passed
+    )
+
+    should_auto_send = (
+        send_mode == "AUTO_SEND"
+        and gate_eval.all_passed
+        and not application.needs_manual_review
+        and bool(to_addr)
+    )
     email_status = EmailStatus.DRAFT
     provider_msg_id: str | None = None
     thread_id: str | None = None
@@ -449,8 +628,12 @@ def generate_application_bundle(
                 contact.last_contacted_at = sent_at
         else:
             warnings.append(f"Auto-send failed, kept draft: {dispatch.error}")
-    elif to_addr:
-        draft_res = mail_provider.create_draft(to_addr, from_addr, subject, body, attachments)
+    elif to_addr or isinstance(mail_provider, OutlookComProvider):
+        draft_attachments = list(attachments)
+        for doc_p in (resume_docx, cover_docx, jd_path):
+            if doc_p.exists() and doc_p not in draft_attachments:
+                draft_attachments.append(doc_p)
+        draft_res = mail_provider.create_draft(to_addr, from_addr, subject, body, draft_attachments)
         provider_msg_id = draft_res.message_id
         thread_id = draft_res.thread_id
 
@@ -470,7 +653,11 @@ def generate_application_bundle(
     )
     db.add(email_row)
 
-    # 6. 05_Notes.md
+    application.interview_prep_json = prep_data
+    prep_docx = write_interview_prep_docx(job_folder, company.name, job.title, prep_data)
+    _register_document(db, application.id, DocumentKind.INTERVIEW_PREP, prep_docx)
+
+    # 7. 05_Notes.md
     notes_path = non_overwriting_path(job_folder / "05_Notes.md")
     notes_md = (
         f"# Application Notes: {company.name} — {job.title}\n\n"

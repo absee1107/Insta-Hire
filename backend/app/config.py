@@ -10,6 +10,10 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _BACKEND_ROOT.parent
+
+
 def _mask_secret(secret: SecretStr | None) -> str:
     """Return a safe display mask without revealing any secret characters."""
     if secret is None:
@@ -22,7 +26,7 @@ class Settings(BaseSettings):
     """Typed runtime settings for JobPilot backend."""
 
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=(_REPO_ROOT / ".env", _BACKEND_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -38,22 +42,35 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "sqlite:///./data/jobpilot.db"
 
-    # Gemini
+    # LLM / AI Providers (read exclusively from .env)
+    llm_provider: Literal["gemini", "openrouter", "auto"] = "auto"
     gemini_api_key: SecretStr = SecretStr("")
     gemini_model: str = ""
+    openrouter_api_key: SecretStr = SecretStr("")
+    openrouter_model: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
 
     # Search
     search_provider: str = ""
     search_api_key: SecretStr = SecretStr("")
 
     # Mail
-    mail_provider: Literal["gmail", "imap"] = "gmail"
+    mail_provider: Literal["gmail", "imap", "outlook"] = "gmail"
     gmail_credentials_file: Path = Path("./secrets/gmail_credentials.json")
     gmail_token_file: Path = Path("./secrets/gmail_token.json")
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
     smtp_pass: SecretStr = SecretStr("")
+    mail_username: str = ""
+    mail_password: SecretStr = SecretStr("")
+    mail_from: str = ""
+    mail_server: str = ""
+
+    # GCP Cloud Deploy (Task 28)
+    gcp_project_id: str = "project-5a8ddd45-8003-48cf-807"
+    gcp_project_number: str = "650717918111"
+    gcp_region: str = "us-central1"
 
     # Behaviour
     send_mode: Literal["DRAFT_ONLY", "AUTO_SEND"] = "DRAFT_ONLY"
@@ -61,6 +78,36 @@ class Settings(BaseSettings):
     max_emails_per_day: int = Field(default=10, ge=1, le=50)
     schedule_cron: str = "0 7 * * *"
     data_dir: Path = Path("./data")
+
+    @field_validator("llm_provider", mode="before")
+    @classmethod
+    def normalize_llm_provider(cls, value: object) -> str:
+        """Allow blank LLM_PROVIDER= in .env and normalize case."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "auto"
+        return str(value).strip().lower()
+
+    @field_validator("smtp_port", mode="before")
+    @classmethod
+    def default_smtp_port_on_blank(cls, value: object) -> object:
+        """Allow blank SMTP_PORT= in .env when using Gmail OAuth."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 587
+        return value
+
+    @field_validator("max_jobs_per_run", mode="before")
+    @classmethod
+    def default_max_jobs_on_blank(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 15
+        return value
+
+    @field_validator("max_emails_per_day", mode="before")
+    @classmethod
+    def default_max_emails_on_blank(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 10
+        return value
 
     @field_validator("api_key")
     @classmethod
@@ -101,8 +148,11 @@ class Settings(BaseSettings):
             "tz": self.tz,
             "api_key_status": _mask_secret(self.api_key),
             "frontend_origin": self.frontend_origin,
+            "llm_provider": self.llm_provider,
             "gemini_api_key_status": _mask_secret(self.gemini_api_key),
             "gemini_model": self.gemini_model,
+            "openrouter_api_key_status": _mask_secret(self.openrouter_api_key),
+            "openrouter_model": self.openrouter_model,
             "search_provider": self.search_provider,
             "search_api_key_status": _mask_secret(self.search_api_key),
             "mail_provider": self.mail_provider,

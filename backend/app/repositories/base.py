@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.entities import RunLock, Setting
-from app.utils.time_ist import utc_now_iso
+from app.models.entities import Run, RunLock, Setting
+from app.utils.time_ist import utc_now, utc_now_iso
 
 
 def get_setting(db: Session, key: str, default: Any = None) -> Any:
@@ -29,8 +30,34 @@ def upsert_setting(db: Session, key: str, value: Any) -> Setting:
     return row
 
 
-def acquire_run_lock(db: Session, run_id: int) -> bool:
-    """Acquire the singleton DB run lock row (id=1); returns False if already locked."""
+def _is_lock_stale(db: Session, lock: RunLock, stale_minutes: int = 15) -> bool:
+    """Return True if a held lock points to a finished run or exceeded stale_minutes."""
+    if lock.run_id is not None:
+        holder = db.get(Run, lock.run_id)
+        if holder is not None and holder.status != "RUNNING":
+            return True
+    if lock.acquired_at:
+        try:
+            acq = datetime.fromisoformat(lock.acquired_at)
+            if acq.tzinfo is None:
+                acq = acq.replace(tzinfo=UTC)
+            if (utc_now() - acq) > timedelta(minutes=stale_minutes):
+                if lock.run_id is not None:
+                    holder = db.get(Run, lock.run_id)
+                    if holder is not None and holder.status == "RUNNING":
+                        holder.status = "FAILED"
+                        holder.finished_at = utc_now_iso()
+                        holder.errors_json = list(holder.errors_json or []) + [
+                            "Cleared stale run lock after timeout."
+                        ]
+                return True
+        except ValueError:
+            return True
+    return False
+
+
+def acquire_run_lock(db: Session, run_id: int, stale_minutes: int = 15) -> bool:
+    """Acquire the singleton DB run lock row (id=1); reclaims stale locks automatically."""
     lock = db.execute(select(RunLock).where(RunLock.id == 1)).scalar_one_or_none()
     now_iso = utc_now_iso()
     if lock is None:
@@ -38,7 +65,7 @@ def acquire_run_lock(db: Session, run_id: int) -> bool:
         db.add(lock)
         db.commit()
         return True
-    if lock.is_locked:
+    if lock.is_locked and not _is_lock_stale(db, lock, stale_minutes=stale_minutes):
         return False
     lock.is_locked = True
     lock.run_id = run_id

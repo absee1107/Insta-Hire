@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+import re
 from urllib.parse import urlparse
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.agent.tools.fetch import sanitize_html_text
 from app.agent.tools.search import JobSearchHit
 from app.models import Application, Company, Job, JobStatus
 from app.utils.hashing import job_dedupe_key, sha256_text
@@ -35,17 +38,105 @@ SENIOR_TITLE_TOKENS = ("lead", "manager", "principal", "architect", "head", "dir
 SCAM_SIGNALS = ("pay a fee", "registration fee", "security deposit", "whatsapp only", "whatsapp-only")
 
 
-def is_india_location(location: str, work_mode: str = "") -> bool:
-    """Verify the role is in India or explicitly India-remote."""
+_NON_REMOTE_FOREIGN_RE = re.compile(
+    r"\b(?:on-?site|hybrid|us[\s\-]?only|usa[\s\-]?only|united states only|uk[\s\-]?only|"
+    r"eu[\s\-]?only|europe only|canada only|australia only|us citizen|work authorization in the us)\b",
+    re.IGNORECASE,
+)
+_FOREIGN_LOCATION_RE = re.compile(
+    r"\b(?:usa|united states|u\.s\.|united kingdom|london|berlin|germany|france|europe|"
+    r"canada|toronto|australia|sydney|new york|austin|san francisco|california|texas)\b",
+    re.IGNORECASE,
+)
+
+
+def is_india_or_global_remote(
+    location: str,
+    work_mode: str = "",
+    allow_global_remote: bool = True,
+) -> bool:
+    """Verify job is in India OR explicitly Global Remote (excluding non-remote foreign jobs)."""
     combined = f"{location} {work_mode}".lower()
     if any(term in combined for term in INDIA_CITIES_AND_TERMS):
         return True
-    return "remote" in combined and "india" in combined
+    if not allow_global_remote:
+        return False
+    is_remote = any(tok in combined for tok in ("remote", "anywhere", "worldwide", "global", "work from home", "wfh"))
+    if not is_remote:
+        return False
+    if _NON_REMOTE_FOREIGN_RE.search(combined):
+        return False
+    if _FOREIGN_LOCATION_RE.search(location) and not any(
+        tok in combined for tok in ("worldwide", "anywhere", "global", "india")
+    ):
+        return False
+    return True
+
+
+def is_india_location(location: str, work_mode: str = "") -> bool:
+    """Verify the role is in India or explicitly India-remote."""
+    return is_india_or_global_remote(location, work_mode, allow_global_remote=False)
+
+
+_AGO_RE = re.compile(r"(\d+)\s+(hour|day|week|month)s?\s+ago", re.IGNORECASE)
+
+
+def parse_posted_age_days(posted_at: str | None, jd_text: str = "") -> int | None:
+    """Estimate posting age in days from posted_at timestamp/relative string or JD text."""
+    for candidate in (posted_at or "", jd_text[:500]):
+        text = candidate.strip()
+        if not text:
+            continue
+        low = text.lower()
+        if any(w in low for w in ("just posted", "today", "hours ago")):
+            return 0
+        m = _AGO_RE.search(low)
+        if m:
+            n = int(m.group(1))
+            unit = m.group(2).lower()
+            if unit == "hour":
+                return 0 if n < 24 else n // 24
+            if unit == "day":
+                return n
+            if unit == "week":
+                return n * 7
+            if unit == "month":
+                return n * 30
+        if text.isdigit() and len(text) >= 10:
+            try:
+                dt = datetime.fromtimestamp(int(text), tz=UTC)
+                return max(0, (datetime.now(UTC) - dt).days)
+            except ValueError:
+                pass
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return max(0, (datetime.now(UTC) - dt).days)
+        except ValueError:
+            pass
+        try:
+            dt = parsedate_to_datetime(text)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return max(0, (datetime.now(UTC) - dt).days)
+        except Exception:
+            pass
+    return None
+
+
+def is_within_recency(hit: JobSearchHit, recency_days: int) -> bool:
+    """Return True if posting age is unknown or within recency_days (1, 3, or 7)."""
+    age = parse_posted_age_days(hit.posted_at, hit.jd_text or hit.snippet)
+    if age is None:
+        return True
+    return age <= max(1, recency_days)
 
 
 def filter_hit_reason(
     hit: JobSearchHit,
     excluded_companies: list[str] | None = None,
+    allow_global_remote: bool = True,
 ) -> str | None:
     """Return a skip reason if a hit violates Phase 2.4 filters, else None."""
     company = hit.company.strip()
@@ -59,8 +150,8 @@ def filter_hit_reason(
     if company.lower() in excluded or any(ex in company.lower() for ex in excluded):
         return "Excluded company / current employer"
 
-    if not is_india_location(hit.location, hit.work_mode):
-        return f"Outside India scope: {hit.location}"
+    if not is_india_or_global_remote(hit.location, hit.work_mode, allow_global_remote=allow_global_remote):
+        return f"Outside India/Global-Remote scope: {hit.location}"
 
     title_low = title.lower()
     if any(tok in title_low for tok in JUNIOR_TITLE_TOKENS) and not any(
@@ -154,7 +245,8 @@ def ingest_job_hit(
 ) -> Job | None:
     """Persist a non-duplicate Job hit; returns None if already ingested."""
     source_job_id = hit.resolved_job_id()
-    normalized_jd = jd_text.strip() or hit.snippet.strip() or f"{hit.title} at {hit.company}"
+    raw_jd = jd_text.strip() or hit.snippet.strip() or f"{hit.title} at {hit.company}"
+    normalized_jd = sanitize_html_text(raw_jd) or f"{hit.title} at {hit.company}"
     jd_hash = sha256_text(normalized_jd)
     d_key = job_dedupe_key(hit.company, hit.title, hit.location)
 

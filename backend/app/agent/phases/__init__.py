@@ -11,7 +11,7 @@ from app.agent.tools.mail import EmailProvider
 from app.agent.tools.search import SearchProvider
 from app.config import Settings
 from app.models import CandidateProfile, Job, JobScore, Run, RunEvent
-from app.services.gemini_client import GeminiClient
+from app.services.llm_client import LLMClient
 from app.utils.time_ist import utc_now_iso
 
 
@@ -26,7 +26,7 @@ class RunContext:
     search_provider: SearchProvider
     mail_provider: EmailProvider
     fetcher: WebFetcher
-    gemini: GeminiClient
+    gemini: LLMClient
     ledger: dict[str, Any] = field(default_factory=dict)
     profile: CandidateProfile | None = None
     run_log_path: Path | None = None

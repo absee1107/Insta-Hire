@@ -8,17 +8,25 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agent.tools.mail import build_email_provider
+from app.agent.tools.excel import sync_to_excel
+from app.agent.tools.mail import (
+    build_email_provider,
+    create_outlook_draft,
+    open_outlook_draft,
+)
 from app.api.deps import get_app_settings, get_db, verify_api_key
 from app.config import Settings
 from app.models import (
     Application,
     ApplicationStatus,
+    AtsReport,
     CandidateProfile,
     ChangeLog,
     ChangedBy,
     Company,
+    CompanyBrief,
     Contact,
+    Critique,
     Document,
     DocumentKind,
     Email,
@@ -27,6 +35,7 @@ from app.models import (
     Job,
     JobScore,
     ResponseLog,
+    SalaryBenchmark,
 )
 from app.repositories import change_context
 from app.schemas.applications import (
@@ -40,9 +49,11 @@ from app.schemas.applications import (
 )
 from app.schemas.common import PaginatedResponse
 from app.services.facts_ledger import get_active_ledger
-from app.services.gemini_client import GeminiClient
+from app.services.llm_client import build_llm_client
 from app.services.resume_parser import extract_resume_text
+from app.services.salary_intel import generate_negotiation_prep
 from app.services.tailoring import generate_application_bundle
+from app.services.user_config import get_user_search_config
 from app.utils.time_ist import utc_now_iso
 
 router = APIRouter(
@@ -76,6 +87,21 @@ def _latest_email_for_app(db: Session, app_id: int) -> Email | None:
         .order_by(Email.id.desc())
         .limit(1)
     ).scalar_one_or_none()
+
+
+def _compute_workflow_stage(app: Application, contact: Contact | None, latest_email: Email | None) -> str:
+    if (latest_email and latest_email.status == EmailStatus.SENT) or app.status in {
+        ApplicationStatus.APPLIED,
+        ApplicationStatus.RESPONDED,
+        ApplicationStatus.INTERVIEW,
+        ApplicationStatus.OFFER,
+    }:
+        return "Sent"
+    if not contact or not contact.email:
+        return "Needs HR Email"
+    if latest_email and latest_email.status == EmailStatus.DRAFT:
+        return "Draft Ready in Outlook"
+    return "Discovered"
 
 
 @router.get("", response_model=PaginatedResponse[ApplicationListItem], summary="List applications")
@@ -119,6 +145,11 @@ def list_applications(
                 follow_up_due=app.follow_up_due,
                 folder_path=app.folder_path,
                 remarks=app.remarks,
+                needs_manual_review=app.needs_manual_review,
+                negotiation_flag=app.negotiation_flag,
+                ats_score=job.ats_score,
+                resume_variant=job.resume_variant,
+                workflow_stage=_compute_workflow_stage(app, contact, latest_email),
                 updated_at=app.updated_at,
             )
         )
@@ -180,6 +211,16 @@ def get_application_detail(application_id: int, db: Session = Depends(get_db)) -
             cover_text = extract_resume_text(p)
 
     latest_out = next((e for e in emails if e.direction == EmailDirection.OUT), None)
+    brief = db.get(CompanyBrief, job.id)
+    bench = db.execute(
+        select(SalaryBenchmark).where(SalaryBenchmark.job_id == job.id).limit(1)
+    ).scalar_one_or_none()
+    ats_rows = db.execute(
+        select(AtsReport).where(AtsReport.job_id == job.id).order_by(AtsReport.id.asc())
+    ).scalars().all()
+    critique_rows = db.execute(
+        select(Critique).where(Critique.job_id == job.id).order_by(Critique.id.asc())
+    ).scalars().all()
 
     return ApplicationDetailRead(
         id=app.id,
@@ -197,6 +238,11 @@ def get_application_detail(application_id: int, db: Session = Depends(get_db)) -
         follow_up_due=app.follow_up_due,
         folder_path=app.folder_path,
         remarks=app.remarks,
+        needs_manual_review=app.needs_manual_review,
+        negotiation_flag=app.negotiation_flag,
+        ats_score=job.ats_score,
+        resume_variant=job.resume_variant,
+        workflow_stage=_compute_workflow_stage(app, contact, latest_out),
         updated_at=app.updated_at,
         jd_text=job.jd_text,
         matched_skills=score.matched_json if score else [],
@@ -229,6 +275,47 @@ def get_application_detail(application_id: int, db: Session = Depends(get_db)) -
             )
             for c in timeline_rows
         ],
+        tailoring_diff=app.tailoring_diff_json or {},
+        interview_prep=app.interview_prep_json or {},
+        company_brief=brief.brief_json if brief else {},
+        salary_benchmark=(
+            {
+                "status": bench.status,
+                "p25": bench.p25,
+                "p50": bench.p50,
+                "p75": bench.p75,
+                "p90": bench.p90,
+                "currency": bench.currency,
+                "source": bench.source,
+                "source_url": bench.source_url,
+            }
+            if bench
+            else {}
+        ),
+        ats_reports=[
+            {
+                "variant": r.variant,
+                "score": r.score,
+                "keyword_score": r.keyword_score,
+                "format_score": r.format_score,
+                "section_score": r.section_score,
+                "quantification_score": r.quantification_score,
+                "gaps": r.gaps_json,
+            }
+            for r in ats_rows
+        ],
+        critiques=[
+            {
+                "artifact": cr.artifact,
+                "score": cr.score,
+                "rubric_version": cr.rubric_version,
+                "failures": cr.failures_json,
+                "loop_count": cr.loop_count,
+                "passed": cr.passed,
+            }
+            for cr in critique_rows
+        ],
+        negotiation_prep=app.negotiation_prep_json or {},
     )
 
 
@@ -245,6 +332,11 @@ def patch_application(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": "Application not found.", "details": None},
         )
+    job = db.get(Job, app.job_id)
+    assert job is not None
+    company = db.get(Company, job.company_id)
+    assert company is not None
+
     old_status = app.status.value
     with change_context(db, changed_by=ChangedBy.CANDIDATE, reason=payload.reason):
         if payload.status is not None:
@@ -255,6 +347,29 @@ def patch_application(
             app.remarks = payload.remarks
         if payload.follow_up_due is not None:
             app.follow_up_due = payload.follow_up_due
+
+        if payload.status is not None:
+            outcome_map = {
+                ApplicationStatus.INTERVIEW: "Interview",
+                ApplicationStatus.REJECTED: "Rejected",
+                ApplicationStatus.OFFER: "Offer",
+                ApplicationStatus.RESPONDED: "Responded",
+            }
+            if payload.status in outcome_map:
+                job.outcome = outcome_map[payload.status]
+                job.outcome_date = utc_now_iso()
+
+        if app.status == ApplicationStatus.OFFER or payload.offer_amount is not None:
+            active = get_active_ledger(db)
+            ledger = active[1].ledger_json if active else {}
+            generate_negotiation_prep(
+                db=db,
+                application=app,
+                job=job,
+                company=company,
+                ledger=ledger,
+                offer_amount=payload.offer_amount,
+            )
 
         if payload.status is not None and payload.status.value != old_status:
             db.add(
@@ -269,11 +384,6 @@ def patch_application(
                 )
             )
         db.commit()
-
-    job = db.get(Job, app.job_id)
-    assert job is not None
-    company = db.get(Company, job.company_id)
-    assert company is not None
     contact = db.get(Contact, app.contact_id) if app.contact_id else None
     score = db.execute(
         select(JobScore).where(JobScore.job_id == job.id).order_by(JobScore.id.desc()).limit(1)
@@ -296,6 +406,11 @@ def patch_application(
         follow_up_due=app.follow_up_due,
         folder_path=app.folder_path,
         remarks=app.remarks,
+        needs_manual_review=app.needs_manual_review,
+        negotiation_flag=app.negotiation_flag,
+        ats_score=job.ats_score,
+        resume_variant=job.resume_variant,
+        workflow_stage=_compute_workflow_stage(app, contact, latest_email),
         updated_at=app.updated_at,
     )
 
@@ -422,7 +537,7 @@ def regenerate_application(
         )
     contact = db.get(Contact, app.contact_id) if app.contact_id else None
     profile = db.execute(select(CandidateProfile).limit(1)).scalar_one_or_none()
-    gemini = GeminiClient(settings.gemini_api_key.get_secret_value(), settings.gemini_model)
+    gemini = build_llm_client(settings)
 
     with change_context(db, changed_by=ChangedBy.CANDIDATE, reason="Regenerated application bundle"):
         email_row, _ = generate_application_bundle(
@@ -444,3 +559,96 @@ def regenerate_application(
         db.commit()
 
     return _to_email_read(email_row)
+
+
+@router.post("/{application_id}/create-outlook-draft", summary="Create draft in local Microsoft Outlook (Draft-Only)")
+def create_app_outlook_draft(
+    application_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict[str, object]:
+    """Attach Resume, Cover Letter, and JD DOCX into local Outlook Drafts without sending."""
+    app = db.get(Application, application_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Application not found.", "details": None})
+    email = _latest_email_for_app(db, application_id)
+    if email is None:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Draft email not found.", "details": None})
+    docs = db.execute(select(Document).where(Document.application_id == application_id)).scalars().all()
+    attach_paths = [
+        Path(d.file_path)
+        for d in docs
+        if d.kind in {DocumentKind.RESUME_DOCX, DocumentKind.RESUME_PDF, DocumentKind.COVER_DOCX, DocumentKind.JD}
+    ]
+    user_cfg = get_user_search_config(db)
+    res = create_outlook_draft(
+        to_email=email.to_addr,
+        subject=email.subject,
+        body_html=email.body,
+        attachments=attach_paths or [Path(p) for p in email.attachments_json],
+        cc=user_cfg.default_cc,
+        bcc=user_cfg.default_bcc,
+    )
+    if res.success and res.message_id:
+        email.provider_message_id = res.message_id
+        db.commit()
+    sync_to_excel(db, settings.data_dir)
+    return {
+        "created_in_outlook": res.success,
+        "provider": res.provider,
+        "message_id": res.message_id or email.provider_message_id or "",
+        "error": res.error,
+        "workflow_stage": "Draft Ready in Outlook" if email.to_addr else "Needs HR Email",
+    }
+
+
+@router.post("/{application_id}/open-outlook-draft", summary="Display saved draft inside local Microsoft Outlook")
+def open_app_outlook_draft(
+    application_id: int,
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    app = db.get(Application, application_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Application not found.", "details": None})
+    email = _latest_email_for_app(db, application_id)
+    if email is None:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Draft email not found.", "details": None})
+    return open_outlook_draft(subject=email.subject, entry_id=email.provider_message_id or "")
+
+
+@router.post("/{application_id}/mark-sent", summary="Manually mark application & draft as Sent")
+def mark_app_sent(
+    application_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict[str, object]:
+    """Update status to Sent after the user clicks Send manually in Outlook."""
+    app = db.get(Application, application_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Application not found.", "details": None})
+    email = _latest_email_for_app(db, application_id)
+    now_iso = utc_now_iso()
+    with change_context(db, changed_by=ChangedBy.CANDIDATE, reason="Candidate marked Outlook draft as Sent"):
+        old_status = app.status.value
+        app.status = ApplicationStatus.APPLIED
+        if email is not None:
+            email.status = EmailStatus.SENT
+            email.sent_at = email.sent_at or now_iso
+        if app.contact_id:
+            contact = db.get(Contact, app.contact_id)
+            if contact:
+                contact.last_contacted_at = now_iso
+        db.add(
+            ResponseLog(
+                application_id=app.id,
+                event_type="Manual Send Confirmed",
+                summary=f"Candidate confirmed sent via Outlook to {email.to_addr if email else 'portal/email'}",
+                old_status=old_status,
+                new_status=app.status.value,
+                source="Candidate",
+                occurred_at=now_iso,
+            )
+        )
+        db.commit()
+    sync_to_excel(db, settings.data_dir)
+    return {"status": app.status.value, "workflow_stage": "Sent", "sent_at": now_iso}
