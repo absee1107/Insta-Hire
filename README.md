@@ -346,43 +346,88 @@ All the above can also be edited via **Dashboard → Settings**. Changes are val
 
 ## ☁️ GCP Setup
 
-### Step 1: Enable APIs
-```bash
-gcloud services enable \
-  run.googleapis.com \
-  cloudbuild.googleapis.com \
-  artifactregistry.googleapis.com \
-  cloudscheduler.googleapis.com \
-  clouddeploy.googleapis.com \
-  gmail.googleapis.com \
-  secretmanager.googleapis.com
+### Step 1: Prepare GCP access
+Install the Google Cloud CLI and Git for Windows, sign in, select a project, and
+confirm that billing is enabled. The deploying identity needs permission to
+enable APIs, create resources and service accounts, and update IAM policies
+(Project Owner is the simplest bootstrap role; use least-privilege roles for
+production):
+
+```powershell
+gcloud auth login
+gcloud config set project YOUR_PROJECT_ID
+gcloud auth list
 ```
 
-### Step 2: Deploy via One-File Script
-```bash
-export PROJECT_ID="your-gcp-project"
-export API_KEY="a-long-random-api-key"
-# Optional: publish an OAuth token for Gmail sends from the Cloud Run Job.
-export GMAIL_TOKEN_FILE="backend/secrets/gmail_token.json"
-bash deploy.sh
+Set `GCP_PROJECT_ID` in the root or `backend/.env`, or use the active project
+from `gcloud config`. The deploy script reads `.env` values without executing
+the file; `backend/.env` takes precedence over the root `.env`, and process
+environment variables take precedence over both. Keep these files private.
+Replace the sample `API_KEY=change-me` with a unique random key before running
+the script; deployment refuses the sample placeholder.
+
+### Step 2: Check and deploy
+Run these commands from the repository root in PowerShell. Deployment is a Bash
+script, not an npm script; `package.json` is under `frontend/`.
+
+```powershell
+& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh --check
+& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh
 ```
 
-The script enables the required APIs, creates the Artifact Registry repository,
-builds the backend image, stores `API_KEY` in Secret Manager, deploys a one-shot
-Cloud Run Job, registers the Cloud Deploy pipeline, and creates the daily
-Cloud Scheduler job in `PAUSED` state. It preserves the scheduler's state when
-you redeploy. The Dashboard finalization panel is required to activate it.
+You can pass a project ID directly with
+`& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh YOUR_PROJECT_ID`. `--check`
+validates the local setup, active gcloud account, and project access without
+changing GCP resources.
+
+The script enables required APIs, creates Artifact Registry and service
+accounts when needed, grants the Cloud Build service account permission to
+publish images, publishes backend secrets to Secret Manager, builds the backend
+image, deploys a one-shot Cloud Run Job, registers Cloud Deploy resources, and
+creates the daily Cloud Scheduler job paused. Secrets are read from `.env` or
+process environment and are never printed. New schedulers stay paused until
+explicitly approved in the Dashboard; redeploying preserves the existing
+scheduler's pause/enabled state.
+
+Set `MAIL_PROVIDER=gmail` and provide an authorized `GMAIL_TOKEN_FILE` if the
+Cloud Run Job should send through Gmail. Outlook COM is not available in Cloud
+Run. LLM and database credentials are also read from `.env` and stored as
+Secret Manager secrets when configured.
 
 The Cloud Run Job defaults to local SQLite, whose storage is ephemeral between
 Cloud Run executions. Configure a durable database before relying on scheduled
 runs for persistent job/application history.
 
+### Full application deployment with Python
+
+The root `deploy_gcp.py` script deploys the frontend and backend as public Cloud
+Run services, builds and pushes both images to Artifact Registry, deploys the
+scheduled Cloud Run Job, configures Cloud Scheduler, and registers the Cloud
+Deploy pipeline. Run it from the repository root:
+
+```powershell
+python .\deploy_gcp.py --check
+python .\deploy_gcp.py
+```
+
+Set a unique `API_KEY` in `.env` before the preflight. If you choose
+`--generate-api-key`, the script writes a new key to the ignored `.env` file(s)
+and continues with deployment; it never prints the key. A SQLite
+`DATABASE_URL` blocks deployment unless `--allow-ephemeral-sqlite` is supplied
+for a disposable demo. Cloud Run services are publicly reachable, while API
+routes require the API key. A new Scheduler job is created with a non-triggering
+schedule, then paused and updated to the configured schedule; it remains paused
+until Dashboard approval.
+
 ### Step 3: Configure Dashboard Cloud access
 The backend serving the Dashboard needs Application Default Credentials with
-Cloud Scheduler job-editor permissions. Set `GCP_PROJECT_ID`,
-`GCP_PROJECT_NUMBER`, and `GCP_REGION` to the same deployment values. The
-service account used by Cloud Scheduler also needs `roles/run.invoker` on the
-Cloud Run Job.
+Cloud Scheduler job-editor permissions. The Bash script grants that role to
+the active `gcloud` identity; the Python deployer grants it to the Cloud Run
+runtime service account. Set `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`,
+`GCP_REGION`, `GCP_RUN_JOB_NAME`, and `GCP_SCHEDULER_JOB_NAME` to the deployed
+values in the `.env` used by the Dashboard backend. The Scheduler's OAuth
+service account also needs `roles/run.invoker` on the Cloud Run Job; the script
+binds it during deployment.
 
 The `deploy.sh` script:
 1. Enables all required APIs
@@ -817,27 +862,24 @@ For each gap skill, generate:
 
 ### `deploy.sh` — One-File GCP Deployment
 
-```bash
-export PROJECT_ID="your-gcp-project"
-export API_KEY="a-long-random-api-key"
-# Optional: enable Gmail sends from Cloud Run.
-export GMAIL_TOKEN_FILE="backend/secrets/gmail_token.json"
-bash deploy.sh
+```powershell
+# From the repository root; the script reads API_KEY from .env.
+& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh --check
+& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh
 ```
 
-The script enables APIs, creates the Artifact Registry repository when needed,
-builds and pushes the backend image, stores the API key in Secret Manager,
-deploys/updates a one-shot Cloud Run Job, registers Cloud Deploy resources, and
-creates or updates the daily Cloud Scheduler job. A newly-created scheduler is
-`PAUSED`; dashboard approval is required before it can run. Redeploying leaves
-an existing scheduler's paused/enabled state unchanged. The script prints the
-exact scheduler creation command as well.
+Do not run `npm run gcp:deploy` from the repository root; there is no root
+`package.json`. Frontend commands belong in `frontend/`, while `deploy.sh` is
+run from the root using Git Bash. The script also works when called from another
+directory because it resolves paths relative to itself.
 
-Set `REGION`, `TIMEZONE`, `SCHEDULE`, `JOB_NAME`, and `API_KEY_SECRET` to
-override defaults. The backend Dashboard service also needs ADC credentials and
-`roles/cloudscheduler.jobEditor` to read and operate the schedule. Configure a
-durable database before using Cloud Run Jobs for persistent application
-history; the default SQLite filesystem is ephemeral in Cloud Run.
+Use `bash deploy.sh --help` for configuration options. Set `GCP_PROJECT_ID`,
+`GCP_PROJECT_NUMBER`, `GCP_REGION`, `GCP_RUN_JOB_NAME`, and
+`GCP_SCHEDULER_JOB_NAME` in `.env` to keep the local Dashboard backend aligned
+with the deployed resources. The Dashboard backend needs ADC credentials and
+Cloud Scheduler job-editor permissions. Configure a durable database before
+using Cloud Run Jobs for persistent application history; Cloud Run's local
+filesystem is ephemeral.
 
 ---
 
