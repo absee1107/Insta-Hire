@@ -50,6 +50,12 @@ class JobListItem(BaseModel):
     decision: str | None = None
     application_id: int | None = None
     recruiter_email: str | None = None
+    source_job_url: str
+    source_job_date: str | None = None
+    email_source: str | None = None
+    source_email_url: str | None = None
+    email_confidence: str | None = None
+    email_discovery_status: str
     workflow_stage: str = "Discovered"
     created_at: str
 

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import logging
 import re
 import traceback
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
@@ -47,10 +47,18 @@ from app.models import (
 from app.repositories import change_context
 from app.schemas.common import PaginatedResponse
 from app.schemas.jobs import JobDetailRead, JobListItem, JobScoreRead
-from app.services.contact_discovery import discover_contact_for_job, upsert_contact
+from app.services.contact_discovery import (
+    build_public_contact_search,
+    discover_contact_for_job,
+    upsert_contact,
+)
 from app.services.facts_ledger import get_active_ledger
 from app.services.llm_client import build_llm_client
-from app.services.tailoring import build_application_email_text, generate_application_bundle, render_user_template
+from app.services.tailoring import (
+    build_application_email_text,
+    generate_application_bundle,
+    render_user_template,
+)
 from app.services.user_config import get_user_search_config
 from app.utils.time_ist import utc_now_iso
 
@@ -120,6 +128,40 @@ def _job_workflow_meta(db: Session, job: Job) -> tuple[int | None, str | None, s
     return app_row.id, rec_email, "Ready_For_Draft"
 
 
+def _job_email_source(
+    db: Session,
+    job: Job,
+) -> tuple[str | None, str | None, str | None, str]:
+    application = db.execute(
+        select(Application).where(Application.job_id == job.id).limit(1)
+    ).scalar_one_or_none()
+    contact = db.get(Contact, application.contact_id) if application and application.contact_id else None
+    if application is None:
+        return None, None, None, "Needs_Manual_Email"
+
+    source_names = {
+        "jd": "JD",
+        "company_site": "career_page",
+        "generic_company": "career_page",
+        "public_web_search": "web_search",
+        "whois": "whois",
+        "manual_entry": "manual_entry",
+    }
+    raw_source = application.email_source or (contact.source_type if contact else "")
+    source = source_names.get(raw_source.lower(), raw_source or None)
+    raw_url = application.source_email_url or (contact.source_url if contact else "")
+    source_url = raw_url if source != "manual_entry" and raw_url else None
+    raw_confidence = application.email_confidence or (contact.confidence if contact else None)
+    confidence = (
+        raw_confidence.value
+        if isinstance(raw_confidence, ConfidenceLevel)
+        else str(raw_confidence) if raw_confidence else None
+    )
+    verified_sources = {"JD", "career_page", "web_search", "whois"}
+    discovery_status = "FOUND" if source in verified_sources and source_url else "Needs_Manual_Email"
+    return source, source_url, confidence, discovery_status
+
+
 @router.get("", response_model=PaginatedResponse[JobListItem], summary="List and filter jobs")
 def list_jobs(
     status_filter: JobStatus | None = Query(default=None, alias="status"),
@@ -150,6 +192,7 @@ def list_jobs(
         if min_score is not None and (score is None or score.total < min_score):
             continue
         app_id, rec_email, stage = _job_workflow_meta(db, job)
+        email_source, source_email_url, email_confidence, email_discovery_status = _job_email_source(db, job)
         items.append(
             JobListItem(
                 id=job.id,
@@ -175,6 +218,12 @@ def list_jobs(
                 decision=score.decision.value if score else None,
                 application_id=app_id,
                 recruiter_email=rec_email,
+                source_job_url=job.url,
+                source_job_date=job.posted_at,
+                email_source=email_source,
+                source_email_url=source_email_url,
+                email_confidence=email_confidence,
+                email_discovery_status=email_discovery_status,
                 workflow_stage=stage,
                 created_at=job.created_at,
             )
@@ -200,6 +249,7 @@ def get_job_detail(job_id: int, db: Session = Depends(get_db)) -> JobDetailRead:
     job, company_name = row
     score = _latest_score(db, job.id)
     app_id, rec_email, stage = _job_workflow_meta(db, job)
+    email_source, source_email_url, email_confidence, email_discovery_status = _job_email_source(db, job)
     brief = db.get(CompanyBrief, job.id)
     bench = db.execute(
         select(SalaryBenchmark).where(SalaryBenchmark.job_id == job.id).limit(1)
@@ -251,6 +301,12 @@ def get_job_detail(job_id: int, db: Session = Depends(get_db)) -> JobDetailRead:
         decision=score.decision.value if score else None,
         application_id=app_id,
         recruiter_email=rec_email,
+        source_job_url=job.url,
+        source_job_date=job.posted_at,
+        email_source=email_source,
+        source_email_url=source_email_url,
+        email_confidence=email_confidence,
+        email_discovery_status=email_discovery_status,
         workflow_stage=stage,
         created_at=job.created_at,
         jd_text=job.jd_text,
@@ -337,13 +393,29 @@ def _prepare_job_outreach_context(
 
     app_row = db.execute(select(Application).where(Application.job_id == job.id).limit(1)).scalar_one_or_none()
     if app_row is None:
-        discovered = discover_contact_for_job(job.jd_text, job.url, company, fetch_company_site=False)
+        discovered = discover_contact_for_job(
+            job.jd_text,
+            job.url,
+            company,
+            fetch_company_site=(
+                settings.app_env != "test" and bool(company.website or company.domain)
+            ),
+            web_search_fn=build_public_contact_search(
+                settings.search_provider,
+                settings.search_api_key.get_secret_value(),
+                settings.google_cse_cx,
+            ),
+            enable_whois=settings.app_env != "test",
+        )
         contact = upsert_contact(db, company.id, discovered) if discovered else None
         app_row = Application(
             job_id=job.id,
             contact_id=contact.id if contact else None,
             status=ApplicationStatus.DRAFTED,
             portal_apply=PortalApplyStatus.NOT_NEEDED if contact else PortalApplyStatus.MANUAL_NEEDED,
+            email_source=discovered.source_type if discovered else None,
+            source_email_url=discovered.source_url if discovered else None,
+            email_confidence=discovered.confidence if discovered else None,
         )
         db.add(app_row)
         db.flush()
@@ -362,15 +434,18 @@ def _prepare_job_outreach_context(
                     name="Hiring Contact",
                     title="Recruiter",
                     email=override_email.lower(),
-                    source_url=job.url,
+                    source_url="",
                     source_type="manual_entry",
-                    confidence=ConfidenceLevel.HIGH,
+                    confidence=ConfidenceLevel.NONE,
                     is_valid=True,
                 )
                 db.add(existing_c)
                 db.flush()
             contact = existing_c
             app_row.contact_id = contact.id
+            app_row.email_source = "manual_entry"
+            app_row.source_email_url = None
+            app_row.email_confidence = ConfidenceLevel.NONE
 
     docs = db.execute(select(Document).where(Document.application_id == app_row.id)).scalars().all()
     resume_doc = _find_doc(docs, DocumentKind.RESUME_DOCX, settings.data_dir)

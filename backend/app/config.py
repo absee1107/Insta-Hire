@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     # Search
     search_provider: str = ""
     search_api_key: SecretStr = SecretStr("")
+    google_cse_cx: str = ""
 
     # Mail
     mail_provider: Literal["gmail", "imap", "outlook"] = "gmail"
@@ -70,7 +71,9 @@ class Settings(BaseSettings):
     # GCP Cloud Deploy (Task 28)
     gcp_project_id: str = "project-5a8ddd45-8003-48cf-807"
     gcp_project_number: str = "650717918111"
-    gcp_region: str = "us-central1"
+    gcp_region: str = "asia-south1"
+    gcp_run_job_name: str = "jobpilot-search-agent"
+    gcp_scheduler_job_name: str = "jobpilot-search-daily"
 
     # Behaviour
     send_mode: Literal["DRAFT_ONLY", "AUTO_SEND"] = "DRAFT_ONLY"

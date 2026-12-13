@@ -264,7 +264,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
               Enter Backend X-API-Key
             </h2>
             <p className="text-xs text-[#636E72] dark:text-slate-400">
-              Stored locally in your browser to authenticate requests to the backend.
+              Local Vite development uses API_KEY from the root or backend .env file automatically.
+              This browser key is a fallback for direct or deployed backend connections.
             </p>
             <input
               type="password"

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import {
@@ -32,6 +32,7 @@ import { StatusBadge } from "../components/StatusBadge";
 import { WelcomeSplash } from "../components/WelcomeSplash";
 import { useToast } from "../hooks/useToast";
 import { formatIstTimestamp } from "../lib/format";
+import type { AutomationStatus } from "../types/api";
 
 export function Dashboard() {
   const queryClient = useQueryClient();
@@ -52,6 +53,12 @@ export function Dashboard() {
   const settingsQuery = useQuery({
     queryKey: ["settings-profile-name"],
     queryFn: api.getSettings,
+    retry: false,
+  });
+
+  const automationQuery = useQuery({
+    queryKey: ["automation-status"],
+    queryFn: api.getAutomationStatus,
     retry: false,
   });
 
@@ -90,6 +97,29 @@ export function Dashboard() {
     },
   });
 
+  const automationMutation = useMutation({
+    mutationFn: (action: "activate" | "pause" | "resume") => {
+      if (action === "activate") return api.activateScheduler();
+      if (action === "pause") return api.pauseScheduler();
+      return api.resumeScheduler();
+    },
+    onSuccess: () => {
+      pushToast("Cloud Scheduler settings updated.", "success");
+      void queryClient.invalidateQueries({ queryKey: ["automation-status"] });
+    },
+    onError: (err: Error) => pushToast(err.message, "error"),
+  });
+
+  const scheduleMutation = useMutation({
+    mutationFn: api.updateAutomationSchedule,
+    onSuccess: () => {
+      pushToast("Daily schedule saved.", "success");
+      void queryClient.invalidateQueries({ queryKey: ["automation-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+    },
+    onError: (err: Error) => pushToast(err.message, "error"),
+  });
+
   const insightMutation = useMutation({
     mutationFn: api.generateWeeklyInsights,
     onSuccess: (ins) => {
@@ -116,13 +146,155 @@ export function Dashboard() {
       </div>
     );
   }
+
+  interface AutomationFinalizationPanelProps {
+    automation: AutomationStatus;
+    initialTime: string;
+    isPending: boolean;
+    onAction: (action: "activate" | "pause" | "resume") => void;
+    onSaveSchedule: (time: string) => void;
+  }
+
+  function AutomationFinalizationPanel({
+    automation,
+    initialTime,
+    isPending,
+    onAction,
+    onSaveSchedule,
+  }: AutomationFinalizationPanelProps) {
+    const [time, setTime] = useState(initialTime);
+
+    useEffect(() => setTime(initialTime), [initialTime]);
+
+    const emailPreviewReady = automation.email_preview !== null;
+    const canApprove = automation.gmail_configured && emailPreviewReady;
+
+    return (
+      <section className="rounded-2xl border border-[#A29BFE]/50 bg-white dark:bg-[#171525] p-5 shadow-purple space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#6C5CE7] dark:text-[#A29BFE]">
+              Daily Automation Finalization
+            </h3>
+            <p className="text-xs text-[#636E72] dark:text-slate-400 mt-1">
+              Review the run time and actual email draft before enabling Cloud Scheduler. Automation
+              remains paused until you approve it.
+            </p>
+          </div>
+          <StatusBadge value={automation.active ? automation.scheduler_state : "PAUSED"} />
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-xl bg-[#F3F0FF]/70 dark:bg-[#221E38] p-4 space-y-3">
+            <div>
+              <p className="text-xs font-semibold uppercase text-[#636E72]">Schedule review</p>
+              <p className="text-sm font-semibold mt-1">
+                Every day at {time} {automation.timezone}
+              </p>
+            </div>
+            <label className="block text-xs font-medium">
+              Daily run time
+              <input
+                aria-label="Daily run time"
+                type="time"
+                value={time}
+                onChange={(event) => setTime(event.target.value)}
+                className="mt-1 block rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#171525] px-3 py-1.5"
+              />
+            </label>
+            <button
+              type="button"
+              disabled={isPending || !time}
+              onClick={() => onSaveSchedule(time)}
+              className="rounded-full border border-[#6C5CE7]/40 text-[#6C5CE7] dark:text-[#A29BFE] px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+            >
+              Save schedule
+            </button>
+          </div>
+
+          <div className="rounded-xl bg-[#F3F0FF]/70 dark:bg-[#221E38] p-4 space-y-2">
+            <p className="text-xs font-semibold uppercase text-[#636E72]">Email configuration</p>
+            <p className="text-xs">
+              Gmail OAuth:{" "}
+              <strong>{automation.gmail_configured ? "Connected" : "Token not configured"}</strong>
+            </p>
+            {automation.email_preview ? (
+              <div className="text-xs space-y-1">
+                <p>
+                  <strong>To:</strong> {automation.email_preview.recipient || "No recipient"}
+                </p>
+                <p>
+                  <strong>Subject:</strong> {automation.email_preview.subject}
+                </p>
+                <p>
+                  <strong>Attachments:</strong>{" "}
+                  {automation.email_preview.attachments.join(", ") || "None"}
+                </p>
+                <details className="pt-1">
+                  <summary className="cursor-pointer font-semibold text-[#6C5CE7]">
+                    Preview email body for {automation.email_preview.job_title} at{" "}
+                    {automation.email_preview.company_name}
+                  </summary>
+                  <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-sans text-xs">
+                    {automation.email_preview.body}
+                  </pre>
+                </details>
+              </div>
+            ) : (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                No application email draft is available. Generate an application bundle first so you
+                can review its recipient, content, and attachments.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-3">
+          <p className="text-xs text-[#636E72]">
+            {automation.approved
+              ? `Scheduler ${automation.active ? "is active" : "is paused"} • ${automation.scheduler_job}`
+              : "Not approved; scheduled runs cannot start."}
+          </p>
+          {!automation.approved ? (
+            <button
+              type="button"
+              disabled={isPending || !canApprove}
+              onClick={() => onAction("activate")}
+              title={!canApprove ? "Connect Gmail and prepare an email draft before approval." : ""}
+              className="rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white px-4 py-2 text-xs font-semibold disabled:opacity-50"
+            >
+              {isPending ? "Activating..." : "Approve & Activate Scheduler"}
+            </button>
+          ) : automation.active ? (
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={() => onAction("pause")}
+              className="rounded-full border border-amber-500/60 text-amber-700 dark:text-amber-300 px-4 py-2 text-xs font-semibold disabled:opacity-50"
+            >
+              {isPending ? "Updating..." : "Pause scheduler"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={() => onAction("resume")}
+              className="rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white px-4 py-2 text-xs font-semibold disabled:opacity-50"
+            >
+              {isPending ? "Updating..." : "Resume scheduler"}
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
   if (statsQuery.isError) {
     const isUnauthorized = statsQuery.error instanceof ApiError && statsQuery.error.status === 401;
     return (
       <div className="jobspot-card border-[#FF7675]/50 bg-[#FF7675]/10 p-5 text-sm text-[#2D3436] dark:text-red-200 flex flex-wrap items-center justify-between gap-3">
         <span>
           {isUnauthorized
-            ? "Unauthorized (401): Enter your backend API_KEY from backend/.env."
+            ? "Unauthorized (401): Check API_KEY in the root or backend .env file, then restart both the backend and Vite."
             : "Backend unreachable on port 8000. Start the backend server (uvicorn app.main:app --port 8000) or Docker Compose."}
         </span>
         {isUnauthorized && (
@@ -184,6 +356,12 @@ export function Dashboard() {
 
   const bulletIcons = [Target, Send, Layers, Clock, BookOpen];
   const recentJobs = jobsPreviewQuery.data?.items ?? [];
+  const automation = automationQuery.data;
+  const cronParts = automation?.schedule_cron.split(" ") ?? [];
+  const initialTime =
+    cronParts.length === 5 && /^\d+$/.test(cronParts[0]) && /^\d+$/.test(cronParts[1])
+      ? `${cronParts[1].padStart(2, "0")}:${cronParts[0].padStart(2, "0")}`
+      : "07:00";
 
   return (
     <div className="space-y-6">
@@ -227,6 +405,19 @@ export function Dashboard() {
           </button>
         </div>
       </div>
+
+      {automation && (
+        <AutomationFinalizationPanel
+          automation={automation}
+          initialTime={initialTime}
+          isPending={automationMutation.isPending || scheduleMutation.isPending}
+          onAction={(action) => automationMutation.mutate(action)}
+          onSaveSchedule={(time) => {
+            const [hour, minute] = time.split(":").map(Number);
+            scheduleMutation.mutate(`${minute} ${hour} * * *`);
+          }}
+        />
+      )}
 
       {/* Task 19 — Today's AI Briefing Card */}
       {briefingQuery.data && (

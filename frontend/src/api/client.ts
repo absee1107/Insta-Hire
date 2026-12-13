@@ -1,6 +1,7 @@
 import type {
   ApplicationDetail,
   ApplicationListItem,
+  AutomationStatus,
   CompanyPlaybookItem,
   CurriculumWeekItem,
   DailyBriefingItem,
@@ -132,6 +133,27 @@ export async function downloadProtectedFile(path: string, fallbackName: string):
 export const api = {
   health: () => requestJson<HealthResponse>("/health"),
   dashboardStats: () => requestJson<DashboardStats>("/stats/dashboard"),
+  getAutomationStatus: () => requestJson<AutomationStatus>("/automation"),
+  activateScheduler: () =>
+    requestJson<{ approved: boolean; active: boolean; scheduler_state: string }>(
+      "/automation/activate",
+      { method: "POST" }
+    ),
+  pauseScheduler: () =>
+    requestJson<{ approved: boolean; active: boolean; scheduler_state: string }>(
+      "/automation/pause",
+      { method: "POST" }
+    ),
+  resumeScheduler: () =>
+    requestJson<{ approved: boolean; active: boolean; scheduler_state: string }>(
+      "/automation/resume",
+      { method: "POST" }
+    ),
+  updateAutomationSchedule: (schedule_cron: string) =>
+    requestJson<{ schedule_cron: string; timezone: string }>("/automation/schedule", {
+      method: "PUT",
+      body: JSON.stringify({ schedule_cron }),
+    }),
   searchLog: (runId?: number) =>
     requestJson<SearchLogItem[]>(runId ? `/stats/search-log?run_id=${runId}` : "/stats/search-log"),
   generateWeeklyInsights: () =>

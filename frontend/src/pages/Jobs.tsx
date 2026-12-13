@@ -303,14 +303,14 @@ export function Jobs() {
                 <p className="text-xs text-[#636E72]">
                   {detailQuery.data?.company_name} • {detailQuery.data?.location}
                 </p>
-                {detailQuery.data?.url && (
+                {detailQuery.data?.source_job_url && (
                   <a
-                    href={detailQuery.data.url}
+                    href={detailQuery.data.source_job_url}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-block text-[11px] font-semibold text-[#6C5CE7] hover:underline mt-0.5"
                   >
-                    Open Original Posting / Apply URL ↗
+                    Open Original Posting ({detailQuery.data.source_portal}) ↗
                   </a>
                 )}
               </div>
@@ -397,6 +397,23 @@ export function Jobs() {
             <p className="text-xs text-[#636E72] dark:text-slate-300">
               Recipient: <strong>{detailQuery.data?.recruiter_email || "Missing (enter manually below)"}</strong>
             </p>
+            {detailQuery.data?.recruiter_email && (
+              <p className="text-xs text-[#636E72] dark:text-slate-300">
+                Email trace:{" "}
+                {detailQuery.data.source_email_url ? (
+                  <a
+                    href={detailQuery.data.source_email_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-[#6C5CE7] hover:underline"
+                  >
+                    {detailQuery.data.email_source} source ({detailQuery.data.email_confidence})
+                  </a>
+                ) : (
+                  <span>{detailQuery.data.email_source || "Needs_Manual_Email"}</span>
+                )}
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               <input
                 type="email"

@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.applications import router as applications_router
+from app.api.automation import router as automation_router
 from app.api.deploy import router as deploy_router
 from app.api.emails import emails_router, files_router, replies_router
 from app.api.freelance import router as freelance_router
@@ -161,6 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(learning_router, prefix="/api/v1")
     application.include_router(freelance_router, prefix="/api/v1")
     application.include_router(deploy_router, prefix="/api/v1")
+    application.include_router(automation_router, prefix="/api/v1")
 
     return application
 

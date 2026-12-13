@@ -234,6 +234,12 @@ class Application(TimestampMixin, Base):
         nullable=False,
         default=PortalApplyStatus.NOT_NEEDED,
     )
+    email_source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_email_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    email_confidence: Mapped[ConfidenceLevel | None] = mapped_column(
+        _enum_col(ConfidenceLevel),
+        nullable=True,
+    )
     follow_up_due: Mapped[str | None] = mapped_column(String(64), nullable=True)
     folder_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     remarks: Mapped[str] = mapped_column(Text, nullable=False, default="")

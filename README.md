@@ -229,8 +229,13 @@ GCP_PROJECT_ID=your-project-id
 GCP_REGION=asia-south1
 
 # Gmail API
-GMAIL_CREDENTIALS=./credentials.json
-GMAIL_TOKEN=./token.json
+GMAIL_CREDENTIALS_FILE=./credentials.json
+GMAIL_TOKEN_FILE=./backend/secrets/gmail_token.json
+
+# Public contact-search fallback (Google Custom Search)
+SEARCH_PROVIDER=google_cse
+SEARCH_API_KEY=
+GOOGLE_CSE_CX=
 
 # Job Portal Credentials (optional, for authenticated scraping)
 LINKEDIN_EMAIL=
@@ -353,36 +358,31 @@ gcloud services enable \
   secretmanager.googleapis.com
 ```
 
-### Step 2: Create Service Account
+### Step 2: Deploy via One-File Script
 ```bash
-gcloud iam service-accounts create job-agent-sa \
-  --display-name="Job Agent Service Account"
-
-# Grant roles
-gcloud projects add-iam-policy-binding $PROJECT_ID \
-  --member="serviceAccount:job-agent-sa@$PROJECT_ID.iam.gserviceaccount.com" \
-  --role="roles/run.invoker"
-
-gcloud projects add-iam-policy-binding $PROJECT_ID \
-  --member="serviceAccount:job-agent-sa@$PROJECT_ID.iam.gserviceaccount.com" \
-  --role="roles/clouddeploy.jobRunner"
-
-gcloud projects add-iam-policy-binding $PROJECT_ID \
-  --member="serviceAccount:job-agent-sa@$PROJECT_ID.iam.gserviceaccount.com" \
-  --role="roles/secretmanager.secretAccessor"
+export PROJECT_ID="your-gcp-project"
+export API_KEY="a-long-random-api-key"
+# Optional: publish an OAuth token for Gmail sends from the Cloud Run Job.
+export GMAIL_TOKEN_FILE="backend/secrets/gmail_token.json"
+bash deploy.sh
 ```
 
-### Step 3: Store Secrets
-```bash
-gcloud secrets create gmail-credentials --data-file=credentials.json
-gcloud secrets create user-config --data-file=config/user_profile.yaml
-```
+The script enables the required APIs, creates the Artifact Registry repository,
+builds the backend image, stores `API_KEY` in Secret Manager, deploys a one-shot
+Cloud Run Job, registers the Cloud Deploy pipeline, and creates the daily
+Cloud Scheduler job in `PAUSED` state. It preserves the scheduler's state when
+you redeploy. The Dashboard finalization panel is required to activate it.
 
-### Step 4: Deploy via One-File Script
-```bash
-chmod +x deploy.sh
-./deploy.sh
-```
+The Cloud Run Job defaults to local SQLite, whose storage is ephemeral between
+Cloud Run executions. Configure a durable database before relying on scheduled
+runs for persistent job/application history.
+
+### Step 3: Configure Dashboard Cloud access
+The backend serving the Dashboard needs Application Default Credentials with
+Cloud Scheduler job-editor permissions. Set `GCP_PROJECT_ID`,
+`GCP_PROJECT_NUMBER`, and `GCP_REGION` to the same deployment values. The
+service account used by Cloud Scheduler also needs `roles/run.invoker` on the
+Cloud Run Job.
 
 The `deploy.sh` script:
 1. Enables all required APIs
@@ -390,7 +390,7 @@ The `deploy.sh` script:
 3. Pushes to Artifact Registry
 4. Deploys/updates the Cloud Run Job
 5. Registers the Cloud Deploy pipeline
-6. Outputs the `gcloud scheduler` command for initial setup
+6. Creates or updates Cloud Scheduler and prints the exact creation command
 
 ---
 
@@ -404,15 +404,14 @@ The `deploy.sh` script:
 
 ### Step 2: First-Time Authorization
 ```bash
-python scripts/gmail_auth.py
+python scripts/authorize_gmail.py
 ```
 
-This opens a browser, you grant `gmail.compose` scope, and `token.json` is created. Subsequent runs use the token automatically.
-
-### Step 3: Test Send
-```bash
-python scripts/test_gmail_send.py --to your.email@example.com
-```
+This opens a browser and requests only the Gmail `gmail.compose` scope. The
+token is saved to `backend/secrets/gmail_token.json`; it is ignored by Git.
+For Cloud Run, set `GMAIL_TOKEN_FILE` to upload the token to Secret Manager
+during deployment. Inbox/reply synchronization is not available with the
+compose-only token.
 
 ### Step 4: Email Send Logic
 The agent uses `google-api-python-client`:
@@ -475,15 +474,12 @@ Outlook integration uses `win32com.client` and works only on Windows.
 ## ⏰ Scheduler Automation
 
 ### Option A: GCP Cloud Scheduler (Recommended for Cloud)
-```bash
-gcloud scheduler jobs create http job-search-daily \
-  --location=asia-south1 \
-  --schedule="0 7 * * *" \
-  --timezone="Asia/Kolkata" \
-  --uri="https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-south1/jobs/job-search-agent:run" \
-  --http-method=POST \
-  --oauth-service-account-email=job-agent-sa@$PROJECT_ID.iam.gserviceaccount.com
-```
+`bash deploy.sh` registers the daily job in `PAUSED` state. Review the
+Dashboard's **Daily Automation Finalization** panel, set the time in the
+configured timezone, inspect the latest email draft and its attachments, then
+choose **Approve & Activate Scheduler**. The panel also supports pause/resume.
+The Cloud Run Job starts `app.cli` once and exits; it does not run an idle
+background scheduler.
 
 ### Option B: Windows Task Scheduler (Local)
 1. Open Task Scheduler → Create Basic Task
@@ -504,7 +500,8 @@ Before the first automated run, the dashboard shows:
 - Sample email preview (recipient, subject, body, attachments)
 - **"Approve & Activate Scheduler"** button
 
-Until confirmed, the scheduler job is created in `PAUSED` state.
+Until confirmed, the Cloud Scheduler job stays `PAUSED`. The panel requires a
+Gmail compose token and an application email draft to be available for review.
 
 ---
 
@@ -670,15 +667,16 @@ Score (0–100):
 
 | Step | Method | Output |
 |---|---|---|
-| 1 | **JD direct scan** — regex `[\w\.-]+@[\w\.-]+\.\w+` | `email_source = "JD"` |
-| 2 | **Company career page** — fetch `/careers`, `/contact` | `email_source = "career_page"` |
-| 3 | **Public web search** — `"@company.com" "recruiter"` or `site:company.com "email"` | `email_source = "web_search"` |
-| 4 | **WHOIS domain lookup** | `email_source = "whois"` |
-| 5 | **Verification** — MX record check or email verification API | `email_confidence = high/medium/low` |
+| 1 | **JD direct scan** — extract a published address from the JD | `email_source = "JD"` |
+| 2 | **Company site** — inspect the homepage, `/careers`, and `/contact` | `email_source = "career_page"` |
+| 3 | **Google Custom Search** — optional X-Ray queries when `SEARCH_PROVIDER=google_cse`, API key, and `GOOGLE_CSE_CX` are configured | `email_source = "web_search"` |
+| 4 | **WHOIS** — bounded public registry lookup in non-test runs | `email_source = "whois"`; confidence is always `LOW` |
 
 ### Source Traceability (Mandatory)
 
-Every job record stores:
+Job API records expose the original posting URL/date and the contact source
+captured per application (so a reused contact address cannot overwrite a
+different job's provenance):
 
 | Field | Example |
 |---|---|
@@ -689,10 +687,12 @@ Every job record stores:
 | `recruiter_email` | `hr@company.com` |
 | `email_source` | `career_page` |
 | `source_email_url` | `https://company.com/careers` |
-| `email_confidence` | `high` |
+| `email_confidence` | `HIGH` |
 
 ### Rules
-- **No guessing.** Do not generate `firstname.lastname@company.com` unless verified.
+- **No guessing.** No inferred `firstname.lastname@company.com` addresses are used.
+- **Exact source required.** Search results without a source URL are not accepted.
+- **WHOIS contacts are low confidence** and cannot pass the high-confidence AUTO_SEND gate.
 - **If no email found:** status = `Needs_Manual_Email`, store `application_url` for manual apply.
 - **Dashboard displays** source link next to each email for user verification.
 
@@ -818,90 +818,26 @@ For each gap skill, generate:
 ### `deploy.sh` — One-File GCP Deployment
 
 ```bash
-#!/bin/bash
-set -e
-
-# ============ CONFIGURATION ============
-PROJECT_ID="your-project-id"
-REGION="asia-south1"
-JOB_NAME="job-search-agent"
-IMAGE="gcr.io/${PROJECT_ID}/${JOB_NAME}:latest"
-PIPELINE_NAME="job-agent-pipeline"
-TARGET_NAME="job-agent-prod"
-
-# ============ 1. ENABLE APIs ============
-echo "Enabling APIs..."
-gcloud services enable \
-  run.googleapis.com \
-  cloudbuild.googleapis.com \
-  artifactregistry.googleapis.com \
-  cloudscheduler.googleapis.com \
-  clouddeploy.googleapis.com \
-  gmail.googleapis.com \
-  secretmanager.googleapis.com
-
-# ============ 2. BUILD & PUSH IMAGE ============
-echo "Building container..."
-gcloud builds submit --tag ${IMAGE} .
-
-# ============ 3. DEPLOY CLOUD RUN JOB ============
-echo "Deploying Cloud Run Job..."
-gcloud run jobs deploy ${JOB_NAME} \
-  --image ${IMAGE} \
-  --region ${REGION} \
-  --memory 2Gi \
-  --cpu 1 \
-  --max-retries 1 \
-  --task-timeout 3600 \
-  --set-env-vars="GCP_PROJECT=${PROJECT_ID}"
-
-# ============ 4. REGISTER CLOUD DEPLOY PIPELINE ============
-echo "Registering Cloud Deploy pipeline..."
-cat > clouddeploy.yaml <<EOF
-apiVersion: deploy.cloud.google.com/v1
-kind: DeliveryPipeline
-metadata:
-  name: ${PIPELINE_NAME}
-serialPipeline:
-  stages:
-  - targetId: ${TARGET_NAME}
----
-apiVersion: deploy.cloud.google.com/v1
-kind: Target
-metadata:
-  name: ${TARGET_NAME}
-run:
-  location: projects/${PROJECT_ID}/locations/${REGION}
-EOF
-
-gcloud deploy apply --file=clouddeploy.yaml --region=${REGION} --project=${PROJECT_ID}
-
-# ============ 5. CREATE SCHEDULER (if not exists) ============
-echo "✅ Deployment complete."
-echo "To create the daily scheduler, run:"
-echo "gcloud scheduler jobs create http ${JOB_NAME}-daily \\"
-echo "  --location=${REGION} \\"
-echo "  --schedule='0 7 * * *' \\"
-echo "  --timezone='Asia/Kolkata' \\"
-echo "  --uri='https://run.googleapis.com/v2/projects/${PROJECT_ID}/locations/${REGION}/jobs/${JOB_NAME}:run' \\"
-echo "  --http-method=POST \\"
-echo "  --oauth-service-account-email=\$(gcloud projects describe ${PROJECT_ID} --format='value(projectNumber)')-compute@developer.gserviceaccount.com"
+export PROJECT_ID="your-gcp-project"
+export API_KEY="a-long-random-api-key"
+# Optional: enable Gmail sends from Cloud Run.
+export GMAIL_TOKEN_FILE="backend/secrets/gmail_token.json"
+bash deploy.sh
 ```
 
-### How It Works
-| Step | What It Does |
-|---|---|
-| **1. Enable APIs** | Activates Cloud Run, Cloud Build, Scheduler, Deploy, Gmail, Secret Manager |
-| **2. Build & Push** | Builds Docker image, pushes to Artifact Registry |
-| **3. Deploy Job** | Creates/updates Cloud Run Job with new image |
-| **4. Register Pipeline** | Registers Cloud Deploy pipeline + target |
-| **5. Scheduler** | Outputs the command for initial scheduler creation |
+The script enables APIs, creates the Artifact Registry repository when needed,
+builds and pushes the backend image, stores the API key in Secret Manager,
+deploys/updates a one-shot Cloud Run Job, registers Cloud Deploy resources, and
+creates or updates the daily Cloud Scheduler job. A newly-created scheduler is
+`PAUSED`; dashboard approval is required before it can run. Redeploying leaves
+an existing scheduler's paused/enabled state unchanged. The script prints the
+exact scheduler creation command as well.
 
-When you add a new feature:
-1. Update your Python code
-2. Run `./deploy.sh`
-3. Cloud Run Job is updated with new image
-4. Existing scheduler continues triggering on schedule
+Set `REGION`, `TIMEZONE`, `SCHEDULE`, `JOB_NAME`, and `API_KEY_SECRET` to
+override defaults. The backend Dashboard service also needs ADC credentials and
+`roles/cloudscheduler.jobEditor` to read and operate the schedule. Configure a
+durable database before using Cloud Run Jobs for persistent application
+history; the default SQLite filesystem is ephemeral in Cloud Run.
 
 ---
 

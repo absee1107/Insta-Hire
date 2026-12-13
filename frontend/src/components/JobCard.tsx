@@ -139,6 +139,24 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
         {stage !== "Discovered" && <StatusBadge value={stage} />}
       </div>
 
+      {job.recruiter_email && (
+        <div className="rounded-lg bg-[#F3F0FF]/50 dark:bg-[#221E38] px-3 py-2 text-xs">
+          <span className="font-semibold">{job.recruiter_email}</span>
+          {job.source_email_url ? (
+            <a
+              href={job.source_email_url}
+              target="_blank"
+              rel="noreferrer"
+              className="ml-2 text-[#6C5CE7] dark:text-[#A29BFE] hover:underline"
+            >
+              {job.email_source || "source"} ({job.email_confidence || "unrated"})
+            </a>
+          ) : (
+            <span className="ml-2 text-[#636E72]">No verified email source</span>
+          )}
+        </div>
+      )}
+
       {needsManualEmail && canDraft && (
         <form
           onSubmit={(e) => {

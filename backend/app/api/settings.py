@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from apscheduler.triggers.cron import CronTrigger
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from googleapiclient.errors import HttpError
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,6 +16,10 @@ from app.api.deps import CurrentUser, get_app_settings, get_current_user, get_db
 from app.config import Settings
 from app.models import CandidateProfile
 from app.repositories import get_setting, upsert_setting
+from app.services.cloud_scheduler import (
+    SchedulerConfigurationError,
+    update_job_schedule,
+)
 from app.services.user_config import (
     PORTAL_CATALOG,
     UserSearchConfig,
@@ -86,7 +93,7 @@ class SettingsUpdateRequest(BaseModel):
     send_mode: Literal["DRAFT_ONLY", "AUTO_SEND"] | None = None
     max_jobs_per_run: int | None = Field(default=None, ge=1, le=100)
     max_emails_per_day: int | None = Field(default=None, ge=1, le=50)
-    schedule_cron: str | None = None
+    schedule_cron: str | None = Field(default=None, min_length=9, max_length=100)
     target_user_id: str | None = None
     profile: CandidateProfilePayload | None = None
     user_config: UserSearchConfig | None = None
@@ -280,6 +287,38 @@ async def update_settings(
     if payload.max_emails_per_day is not None:
         upsert_setting(db, "MAX_EMAILS_PER_DAY", payload.max_emails_per_day)
     if payload.schedule_cron is not None:
+        try:
+            CronTrigger.from_crontab(payload.schedule_cron, timezone=ZoneInfo(settings.tz))
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "code": "INVALID_SCHEDULE",
+                    "message": "Provide a valid five-field cron expression and IANA timezone.",
+                    "details": str(exc),
+                },
+            ) from exc
+        if bool(get_setting(db, "CLOUD_SCHEDULER_APPROVED", False)):
+            try:
+                update_job_schedule(settings, payload.schedule_cron)
+            except SchedulerConfigurationError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={
+                        "code": "GCP_CREDENTIALS_UNAVAILABLE",
+                        "message": str(exc),
+                        "details": None,
+                    },
+                ) from exc
+            except HttpError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail={
+                        "code": "CLOUD_SCHEDULER_ERROR",
+                        "message": "Google Cloud Scheduler request failed.",
+                        "details": {"status": exc.resp.status, "reason": str(exc)[:500]},
+                    },
+                ) from exc
         upsert_setting(db, "SCHEDULE_CRON", payload.schedule_cron)
 
     if payload.profile is not None:

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-import re
 from urllib.parse import urlparse
 
 from sqlalchemy import or_, select
@@ -14,6 +15,8 @@ from app.agent.tools.fetch import sanitize_html_text
 from app.agent.tools.search import JobSearchHit
 from app.models import Application, Company, Job, JobStatus
 from app.utils.hashing import job_dedupe_key, sha256_text
+
+logger = logging.getLogger(__name__)
 
 INDIA_CITIES_AND_TERMS = {
     "india",
@@ -243,7 +246,16 @@ def ingest_job_hit(
     exp_max: int | None = None,
     status: JobStatus = JobStatus.NEW,
 ) -> Job | None:
-    """Persist a non-duplicate Job hit; returns None if already ingested."""
+    """Persist a traceable, non-duplicate Job hit; skip hits without a public source URL."""
+    parsed_url = urlparse(hit.url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        logger.warning(
+            "Skipped %s job hit from %s because it has no public source URL.",
+            hit.title,
+            hit.source_portal,
+        )
+        return None
+
     source_job_id = hit.resolved_job_id()
     raw_jd = jd_text.strip() or hit.snippet.strip() or f"{hit.title} at {hit.company}"
     normalized_jd = sanitize_html_text(raw_jd) or f"{hit.title} at {hit.company}"
@@ -270,7 +282,7 @@ def ingest_job_hit(
     job = Job(
         source_portal=hit.source_portal,
         source_job_id=source_job_id,
-        url=hit.url or f"urn:jobpilot:{hit.source_portal}:{source_job_id}",
+        url=hit.url,
         company_id=company.id,
         title=hit.title.strip(),
         location=hit.location.strip(),

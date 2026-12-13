@@ -57,6 +57,12 @@ export interface JobListItem {
   decision: string | null;
   application_id: number | null;
   recruiter_email?: string | null;
+  source_job_url?: string;
+  source_job_date?: string | null;
+  email_source?: string | null;
+  source_email_url?: string | null;
+  email_confidence?: string | null;
+  email_discovery_status?: string;
   workflow_stage?: string;
   created_at: string;
 }
@@ -344,6 +350,26 @@ export interface SettingsResponse {
   profile: CandidateProfile;
   user_config?: UserSearchConfig;
   portal_catalog?: PortalCatalogItem[];
+}
+
+export interface AutomationStatus {
+  approved: boolean;
+  active: boolean;
+  scheduler_state: string;
+  schedule_cron: string;
+  timezone: string;
+  scheduler_job: string;
+  run_job: string;
+  gmail_configured: boolean;
+  email_preview: {
+    job_title: string;
+    company_name: string;
+    recipient: string;
+    subject: string;
+    body: string;
+    attachments: string[];
+    status: string;
+  } | null;
 }
 
 export interface FreelanceBidItem {

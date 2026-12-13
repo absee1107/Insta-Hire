@@ -217,29 +217,42 @@ class LocalDraftEmailProvider(EmailProvider):
 
 
 class GmailEmailProvider(EmailProvider):
-    """Gmail API OAuth2 provider (least-privilege compose/readonly + send when enabled)."""
+    """Gmail API OAuth2 provider using the least-privilege compose scope for sending."""
 
     def __init__(self, token_file: Path) -> None:
         self._token_file = token_file
         self._service: Any = None
+        self._credentials: Any = None
+
+    def _get_credentials(self) -> Any:
+        if self._credentials is not None:
+            return self._credentials
+        if not self._token_file.exists():
+            raise FileNotFoundError(f"Gmail token file not found: {self._token_file}")
+        from google.oauth2.credentials import Credentials
+
+        credentials = Credentials.from_authorized_user_file(str(self._token_file))
+        if not credentials.has_scopes(["https://www.googleapis.com/auth/gmail.compose"]):
+            raise ValueError(
+                "Gmail OAuth token lacks gmail.compose scope; re-authorize with scripts/authorize_gmail.py."
+            )
+        self._credentials = credentials
+        return credentials
 
     def _get_service(self) -> Any:
         if self._service is not None:
             return self._service
-        if not self._token_file.exists():
-            raise FileNotFoundError(f"Gmail token file not found: {self._token_file}")
-        from google.oauth2.credentials import Credentials
         from googleapiclient.discovery import build
 
-        creds = Credentials.from_authorized_user_file(str(self._token_file))
-        self._service = build("gmail", "v1", credentials=creds, cache_discovery=False)
+        self._service = build(
+            "gmail", "v1", credentials=self._get_credentials(), cache_discovery=False
+        )
         return self._service
 
     def verify_access(self) -> bool:
         try:
-            service = self._get_service()
-            service.users().getProfile(userId="me").execute()
-            return True
+            credentials = self._get_credentials()
+            return bool(credentials.valid or credentials.refresh_token)
         except Exception as exc:
             logger.warning("Gmail verification failed: %s", exc)
             return False
@@ -290,6 +303,10 @@ class GmailEmailProvider(EmailProvider):
 
     def fetch_recent_messages(self, max_results: int = 25) -> list[InboundMessage]:
         try:
+            credentials = self._get_credentials()
+            if not credentials.has_scopes(["https://www.googleapis.com/auth/gmail.readonly"]):
+                logger.info("Skipping Gmail inbox sync; token has compose-only access.")
+                return []
             service = self._get_service()
             listing = service.users().messages().list(userId="me", maxResults=max_results).execute()
             messages: list[InboundMessage] = []

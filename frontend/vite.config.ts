@@ -5,6 +5,9 @@ import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
 function readDevApiKey(): string {
+  const environmentKey = process.env.API_KEY?.trim();
+  if (environmentKey) return environmentKey;
+
   const candidates = [
     path.resolve(process.cwd(), "../backend/.env"),
     path.resolve(process.cwd(), "../.env"),
@@ -37,8 +40,8 @@ export default defineConfig(({ mode }) => {
           target: backendUrl,
           changeOrigin: true,
           configure: (proxy) => {
-            proxy.on("proxyReq", (proxyReq, req) => {
-              if (!req.headers["x-api-key"] && devApiKey) {
+            proxy.on("proxyReq", (proxyReq) => {
+              if (devApiKey) {
                 proxyReq.setHeader("x-api-key", devApiKey);
               }
             });

@@ -33,8 +33,8 @@ from app.models import (
     ApplicationStatus,
     ChangedBy,
     Company,
-    Contact,
     ConfidenceLevel,
+    Contact,
     Document,
     DocumentKind,
     Email,
@@ -145,7 +145,7 @@ def test_task22_compliant_email_discovery_no_guessing() -> None:
     )
     assert missing.email is None
     assert missing.confidence == ConfidenceLevel.NONE
-    assert missing.status == "Needs_Manual_Review_Email"
+    assert missing.status == "Needs_Manual_Email"
 
 
 def test_task22_outlook_com_draft_only_and_fallback(monkeypatch, tmp_path: Path) -> None:

@@ -14,11 +14,25 @@ from pydantic import SecretStr
 from app.agent.orchestrator import execute_daily_run
 from app.agent.tools.fetch import FetchedJobPage, WebFetcher
 from app.agent.tools.mail import OutlookComProvider
-from app.agent.tools.search import BuiltinPublicSearchProvider, FixtureSearchProvider, JobSearchHit, build_query_matrix
+from app.agent.tools.search import (
+    BuiltinPublicSearchProvider,
+    FixtureSearchProvider,
+    JobSearchHit,
+    build_query_matrix,
+)
 from app.config import Settings
 from app.db import Base
 from app.main import create_app
-from app.models import CandidateProfile, Company, FreelanceBid, Job, JobScore, JobStatus, ScoreDecision
+from app.models import (
+    CandidateProfile,
+    Company,
+    ConfidenceLevel,
+    FreelanceBid,
+    Job,
+    JobScore,
+    JobStatus,
+    ScoreDecision,
+)
 from app.services.contact_discovery import find_recruiter_email
 from app.services.freelance import generate_bid_proposal, parse_freelance_project
 from app.services.job_ingestion import filter_hit_reason, is_india_or_global_remote
@@ -74,10 +88,16 @@ def test_task25_email_web_search_fallback_and_no_guess() -> None:
         company_domain="acmeanalytics.in",
         company_name="Acme Analytics India",
         fetch_company_site=False,
-        web_search_fn=lambda q: "Public press contact: careers@acmeanalytics.in for talent queries",
+        web_search_fn=lambda q: {
+            "text": "Public press contact: careers@acmeanalytics.in for talent queries",
+            "url": "https://acmeanalytics.in/careers",
+        },
+        whois_lookup_fn=lambda domain: "",
     )
     assert found.status == "FOUND"
     assert found.email == "careers@acmeanalytics.in"
+    assert found.contact is not None
+    assert found.contact.source_url == "https://acmeanalytics.in/careers"
 
     missing = find_recruiter_email(
         jd_text="Apply via ATS only.",
@@ -85,9 +105,22 @@ def test_task25_email_web_search_fallback_and_no_guess() -> None:
         company_name="QuietFirm",
         fetch_company_site=False,
         web_search_fn=lambda q: "No email published here.",
+        whois_lookup_fn=lambda domain: "",
     )
     assert missing.email is None
-    assert missing.status == "Needs_Manual_Review_Email"
+    assert missing.status == "Needs_Manual_Email"
+
+    whois = find_recruiter_email(
+        jd_text="Apply via ATS only.",
+        company_domain="quietfirm.in",
+        fetch_company_site=False,
+        whois_lookup_fn=lambda domain: "Registrant Email: contact@quietfirm.in",
+    )
+    assert whois.email == "contact@quietfirm.in"
+    assert whois.contact is not None
+    assert whois.contact.source_type == "whois"
+    assert whois.contact.confidence == ConfidenceLevel.LOW
+    assert whois.contact.source_url == "https://lookup.icann.org/en/lookup?name=quietfirm.in"
 
 
 def test_task25_settings_freelance_and_outlook_cc_bcc(tmp_path: Path, monkeypatch) -> None:
