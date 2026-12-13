@@ -29,6 +29,7 @@ import type {
 
 const API_KEY_STORAGE = "jobpilot_api_key";
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
+let memoryApiKey = "";
 
 function safeStorageGet(storage: Storage | undefined, key: string): string | null {
   try {
@@ -39,19 +40,41 @@ function safeStorageGet(storage: Storage | undefined, key: string): string | nul
 }
 
 export function getStoredApiKey(): string {
-  if (typeof window === "undefined") return "";
+  if (typeof window === "undefined") return memoryApiKey;
   return (
     safeStorageGet(window.localStorage, API_KEY_STORAGE) ??
     safeStorageGet(window.sessionStorage, API_KEY_STORAGE) ??
-    ""
+    memoryApiKey
   );
 }
 
+export function extractApiKeyFromEnvFileText(text: string): string | null {
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:export\s+)?API_KEY\s*=\s*(.+?)\s*$/i);
+    if (!match) continue;
+    const cleaned = match[1].split(/\s+#/)[0].trim().replace(/^["']|["']$/g, "");
+    if (cleaned) return cleaned;
+  }
+  return null;
+}
+
+export function extractApiKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/[\r\n]/.test(trimmed) || /API_KEY\s*=/i.test(trimmed)) {
+    const extracted = extractApiKeyFromEnvFileText(trimmed);
+    if (extracted) return extracted;
+  }
+  return trimmed.split(/\s+#/)[0].trim().replace(/^["']|["']$/g, "");
+}
+
 export function setStoredApiKey(key: string): void {
+  const cleaned = extractApiKey(key);
+  memoryApiKey = cleaned;
   if (typeof window === "undefined") return;
   try {
-    if (key.trim()) {
-      window.localStorage?.setItem?.(API_KEY_STORAGE, key.trim());
+    if (cleaned) {
+      window.localStorage?.setItem?.(API_KEY_STORAGE, cleaned);
       window.sessionStorage?.removeItem?.(API_KEY_STORAGE);
     } else {
       window.localStorage?.removeItem?.(API_KEY_STORAGE);
@@ -59,6 +82,64 @@ export function setStoredApiKey(key: string): void {
     }
   } catch {
     // ignore storage errors in headless/restricted environments
+  }
+}
+
+export function consumeAuthHashFromUrl(): boolean {
+  if (typeof window === "undefined") return false;
+  const hash = window.location.hash || "";
+  if (!hash) return false;
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const candidate = params.get("api_key") || params.get("token") || "";
+  if (!candidate.trim()) return false;
+  setStoredApiKey(candidate);
+  try {
+    const cleanUrl = `${window.location.pathname}${window.location.search}`;
+    window.history?.replaceState?.(null, "", cleanUrl);
+  } catch {
+    // ignore history errors
+  }
+  return true;
+}
+
+consumeAuthHashFromUrl();
+
+export async function loginWithCredential(
+  rawCredential: string
+): Promise<{ ok: boolean; error?: string }> {
+  const credential = extractApiKey(rawCredential);
+  if (!credential) {
+    return { ok: false, error: "Please enter API_KEY, a passcode, or load .env / secrets.txt." };
+  }
+  try {
+    const resp = await fetch(`${API_BASE}/auth/login`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential }),
+    });
+    if (!resp.ok) {
+      let message = `Authentication failed (${resp.status}).`;
+      try {
+        const body = (await resp.json()) as {
+          message?: string;
+          detail?: string | { message?: string };
+        };
+        if (body.message) message = body.message;
+        else if (typeof body.detail === "string") message = body.detail;
+        else if (body.detail && typeof body.detail === "object" && body.detail.message) {
+          message = body.detail.message;
+        }
+      } catch {
+        // ignore JSON parse error
+      }
+      return { ok: false, error: message };
+    }
+    const data = (await resp.json()) as { token?: string };
+    setStoredApiKey(data.token || credential);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Could not reach backend to verify credentials." };
   }
 }
 
@@ -82,7 +163,11 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     headers.set("Content-Type", "application/json");
   }
 
-  const resp = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const resp = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    credentials: "include",
+    headers,
+  });
   if (!resp.ok) {
     let code = `HTTP_${resp.status}`;
     let message = resp.statusText;
@@ -115,7 +200,7 @@ export async function downloadProtectedFile(path: string, fallbackName: string):
   if (apiKey) {
     headers.set("X-API-Key", apiKey);
   }
-  const resp = await fetch(`${API_BASE}${path}`, { headers });
+  const resp = await fetch(`${API_BASE}${path}`, { credentials: "include", headers });
   if (!resp.ok) {
     throw new ApiError(resp.status, `HTTP_${resp.status}`, "Download failed");
   }

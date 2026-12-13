@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { NavLink } from "react-router-dom";
 import {
@@ -20,8 +20,15 @@ import {
   Settings,
   Sparkles,
   Sun,
+  Upload,
 } from "lucide-react";
-import { downloadProtectedFile, getStoredApiKey, setStoredApiKey } from "../api/client";
+import {
+  downloadProtectedFile,
+  extractApiKeyFromEnvFileText,
+  getStoredApiKey,
+  loginWithCredential,
+  setStoredApiKey,
+} from "../api/client";
 import { useToast } from "../hooks/useToast";
 
 const NAV_ITEMS = [
@@ -45,9 +52,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const [dark, setDark] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState(() => getStoredApiKey());
   const [showKeyModal, setShowKeyModal] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [verifyingAuth, setVerifyingAuth] = useState(false);
+  const envFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    const onOpen = () => setShowKeyModal(true);
+    const onOpen = () => {
+      setAuthError(null);
+      setApiKeyInput(getStoredApiKey());
+      setShowKeyModal(true);
+    };
     window.addEventListener("jobpilot:open-api-key-modal", onOpen);
     return () => window.removeEventListener("jobpilot:open-api-key-modal", onOpen);
   }, []);
@@ -76,12 +90,38 @@ export function Layout({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const verifyAndUnlock = async (rawCredential: string) => {
+    setVerifyingAuth(true);
+    setAuthError(null);
+    const result = await loginWithCredential(rawCredential);
+    setVerifyingAuth(false);
+    if (!result.ok) {
+      setAuthError(result.error || "Invalid credentials.");
+      return;
+    }
+    setApiKeyInput(getStoredApiKey());
+    setShowKeyModal(false);
+    await queryClient.invalidateQueries();
+    pushToast("Authenticated and connected to backend.", "success");
+  };
+
   const handleSaveApiKey = (e: React.FormEvent) => {
     e.preventDefault();
-    setStoredApiKey(apiKeyInput);
-    setShowKeyModal(false);
-    void queryClient.invalidateQueries();
-    pushToast("API key stored for this browser session.", "success");
+    void verifyAndUnlock(apiKeyInput);
+  };
+
+  const handleEnvFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    const extracted = extractApiKeyFromEnvFileText(text);
+    if (!extracted) {
+      setAuthError(`No API_KEY= entry found in ${file.name}.`);
+      return;
+    }
+    setApiKeyInput(extracted);
+    await verifyAndUnlock(extracted);
   };
 
   return (
@@ -261,33 +301,77 @@ export function Layout({ children }: { children: React.ReactNode }) {
             className="w-full max-w-md rounded-2xl bg-white dark:bg-[#171525] p-6 shadow-purple-lg border border-[#A29BFE]/30 space-y-4"
           >
             <h2 className="text-base font-semibold text-[#2D3436] dark:text-white">
-              Enter Backend X-API-Key
+              Unlock JobPilot
             </h2>
             <p className="text-xs text-[#636E72] dark:text-slate-400">
-              Local Vite development uses API_KEY from the root or backend .env file automatically.
-              This browser key is a fallback for direct or deployed backend connections.
+              Select your local <code>.env</code> or <code>secrets.txt</code> file to load{" "}
+              <code>API_KEY</code> automatically, or paste your <code>API_KEY</code> (not{" "}
+              <code>OPENAI_API_KEY</code> / <code>GEMINI_API_KEY</code>) or{" "}
+              <code>DASHBOARD_PASSCODE</code>.
             </p>
-            <input
-              type="password"
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-              placeholder="Paste API_KEY from .env"
-              className="w-full rounded-xl bg-[#F8F9FA] dark:bg-[#0F0E17] border border-[#E2E8F0] dark:border-slate-700 px-3 py-2.5 text-sm focus:outline-none focus:border-[#6C5CE7]"
-            />
-            <div className="flex justify-end gap-2">
+            <div>
+              <input
+                ref={envFileInputRef}
+                type="file"
+                accept=".env,.txt,text/plain"
+                aria-label="Load .env or secrets.txt file"
+                onChange={(e) => void handleEnvFileSelected(e)}
+                className="hidden"
+              />
               <button
                 type="button"
-                onClick={() => setShowKeyModal(false)}
-                className="rounded-full px-4 py-1.5 text-xs font-semibold border border-[#6C5CE7]/40 text-[#6C5CE7]"
+                disabled={verifyingAuth}
+                onClick={() => envFileInputRef.current?.click()}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-[#6C5CE7]/60 bg-[#F3F0FF] dark:bg-[#29234A]/60 text-[#6C5CE7] dark:text-[#A29BFE] px-4 py-2.5 text-xs font-semibold hover:bg-[#E7E1FF] dark:hover:bg-[#29234A] transition disabled:opacity-50"
               >
-                Cancel
+                <Upload className="h-4 w-4" />
+                <span>Load from .env or secrets.txt file</span>
               </button>
+            </div>
+            <textarea
+              rows={2}
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              placeholder="Paste API_KEY, passcode, or full .env text"
+              className="w-full rounded-xl bg-[#F8F9FA] dark:bg-[#0F0E17] border border-[#E2E8F0] dark:border-slate-700 px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#6C5CE7]"
+            />
+            {authError && (
+              <p className="text-xs text-[#C0392B] dark:text-red-300 bg-[#FF7675]/15 rounded-lg px-3 py-2">
+                {authError}
+              </p>
+            )}
+            <div className="flex justify-between gap-2">
               <button
-                type="submit"
-                className="rounded-full px-5 py-1.5 text-xs bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white font-semibold shadow-purple"
+                type="button"
+                disabled={verifyingAuth}
+                onClick={() => {
+                  setApiKeyInput("");
+                  setAuthError(null);
+                  setStoredApiKey("");
+                  setShowKeyModal(false);
+                  void queryClient.invalidateQueries();
+                  pushToast("Cleared saved browser API key.", "info");
+                }}
+                className="rounded-full px-3.5 py-1.5 text-xs font-semibold border border-[#FF7675]/50 text-[#C0392B]"
               >
-                Save
+                Clear Key
               </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowKeyModal(false)}
+                  className="rounded-full px-4 py-1.5 text-xs font-semibold border border-[#6C5CE7]/40 text-[#6C5CE7]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifyingAuth}
+                  className="rounded-full px-5 py-1.5 text-xs bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white font-semibold shadow-purple disabled:opacity-50"
+                >
+                  {verifyingAuth ? "Verifying..." : "Unlock"}
+                </button>
+              </div>
             </div>
           </form>
         </div>

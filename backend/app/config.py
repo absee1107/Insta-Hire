@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import logging
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from dotenv import dotenv_values
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _BACKEND_ROOT.parent
+_DEFAULT_SECRETS_FILE = Path("/app/secrets/secrets.txt")
+_logger = logging.getLogger(__name__)
 
 
 def _mask_secret(secret: SecretStr | None) -> str:
@@ -26,7 +33,12 @@ class Settings(BaseSettings):
     """Typed runtime settings for JobPilot backend."""
 
     model_config = SettingsConfigDict(
-        env_file=(_REPO_ROOT / ".env", _BACKEND_ROOT / ".env"),
+        env_file=(
+            _REPO_ROOT / ".env",
+            _BACKEND_ROOT / ".env",
+            _REPO_ROOT / "secrets.txt",
+            _DEFAULT_SECRETS_FILE,
+        ),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -37,6 +49,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     tz: str = "Asia/Kolkata"
     api_key: SecretStr = Field(..., description="API key required for protected endpoints")
+    dashboard_passcode: SecretStr = SecretStr("")
     frontend_origin: str = "http://localhost:5173"
 
     # Database
@@ -74,6 +87,8 @@ class Settings(BaseSettings):
     gcp_region: str = "asia-south1"
     gcp_run_job_name: str = "jobpilot-search-agent"
     gcp_scheduler_job_name: str = "jobpilot-search-daily"
+    gcp_env_secret_name: str = ""
+    env_secrets_file: Path = _DEFAULT_SECRETS_FILE
 
     # Behaviour
     send_mode: Literal["DRAFT_ONLY", "AUTO_SEND"] = "DRAFT_ONLY"
@@ -168,7 +183,59 @@ class Settings(BaseSettings):
         }
 
 
+def _apply_dotenv_text_to_environ(dotenv_text: str) -> None:
+    """Populate os.environ from dotenv key=value text without overriding explicit process env."""
+    parsed = dotenv_values(stream=io.StringIO(dotenv_text))
+    for k, v in parsed.items():
+        if k and v is not None and not os.environ.get(k):
+            os.environ[k] = v
+
+
+def load_gcp_dotenv_secrets() -> None:
+    """Load unified secrets.txt dotenv keys from mounted secret file or GCP Secret Manager API."""
+    candidates = [
+        Path(os.environ["ENV_SECRETS_FILE"]) if os.environ.get("ENV_SECRETS_FILE") else None,
+        _DEFAULT_SECRETS_FILE,
+        _REPO_ROOT / "secrets.txt",
+    ]
+    for path in candidates:
+        if path is not None and path.is_file():
+            try:
+                _apply_dotenv_text_to_environ(path.read_text(encoding="utf-8-sig"))
+                return
+            except Exception as exc:
+                _logger.warning("Failed reading secrets dotenv file %s: %s", path, exc)
+
+    secret_name = os.environ.get("GCP_ENV_SECRET_NAME", "").strip()
+    project_id = os.environ.get("GCP_PROJECT_ID", "").strip()
+    if not (secret_name and project_id):
+        return
+
+    try:
+        import google.auth
+        from google.auth.transport.requests import Request as GoogleAuthRequest
+        import httpx
+
+        creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        if creds and not creds.valid:
+            creds.refresh(GoogleAuthRequest())
+        if creds and creds.token:
+            url = (
+                f"https://secretmanager.googleapis.com/v1/projects/{project_id}"
+                f"/secrets/{secret_name}/versions/latest:access"
+            )
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.get(url, headers={"Authorization": f"Bearer {creds.token}"})
+            if resp.status_code == 200:
+                raw_b64 = ((resp.json().get("payload") or {}).get("data")) or ""
+                if raw_b64:
+                    _apply_dotenv_text_to_environ(base64.b64decode(raw_b64).decode("utf-8-sig"))
+    except Exception as exc:
+        _logger.warning("Failed fetching dotenv secrets from GCP Secret Manager: %s", exc)
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Load and cache validated application settings."""
+    """Load and cache validated application settings (hydrating GCP dotenv secrets if active)."""
+    load_gcp_dotenv_secrets()
     return Settings()  # type: ignore[call-arg]

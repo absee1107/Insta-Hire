@@ -9,6 +9,7 @@ __pycache__/
 .env.*
 data/
 secrets/
+secrets.txt
 *.db
 *.db-wal
 *.db-shm

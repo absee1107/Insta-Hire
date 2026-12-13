@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.applications import router as applications_router
+from app.api.auth import router as auth_router
 from app.api.automation import router as automation_router
 from app.api.deploy import router as deploy_router
 from app.api.emails import emails_router, files_router, replies_router
@@ -134,13 +135,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 lock.acquired_at = None
                 db.commit()
 
-    cors_origins = [resolved_settings.frontend_origin]
+    cors_origins = [
+        origin.strip()
+        for origin in resolved_settings.frontend_origin.split(",")
+        if origin.strip()
+    ]
     if resolved_settings.app_env == "development" and "http://127.0.0.1:5173" not in cors_origins:
         cors_origins.append("http://127.0.0.1:5173")
+
+    cors_origin_regex: str | None = None
+    if resolved_settings.app_env == "production" or any(
+        ".run.app" in origin for origin in cors_origins
+    ):
+        cors_origin_regex = (
+            r"^https://jobpilot-frontend-[a-z0-9-]+\.(?:[a-z0-9-]+\.)?run\.app$"
+        )
 
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
+        allow_origin_regex=cors_origin_regex,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -148,6 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     _register_exception_handlers(application)
     application.include_router(health_router, prefix="/api/v1")
+    application.include_router(auth_router, prefix="/api/v1")
     application.include_router(resumes_router, prefix="/api/v1")
     application.include_router(jobs_router, prefix="/api/v1")
     application.include_router(applications_router, prefix="/api/v1")

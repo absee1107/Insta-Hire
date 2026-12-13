@@ -3,6 +3,13 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
+import {
+  consumeAuthHashFromUrl,
+  extractApiKey,
+  extractApiKeyFromEnvFileText,
+  getStoredApiKey,
+  setStoredApiKey,
+} from "./api/client";
 import { ChangeTimeline } from "./components/ChangeTimeline";
 import { DiffViewer } from "./components/DiffViewer";
 import { EmptyState } from "./components/EmptyState";
@@ -220,5 +227,24 @@ describe("JobPilot UI components", () => {
     );
     expect(screen.getByLabelText("HR email for GenAI Lead")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save & Draft" })).toBeInTheDocument();
+  });
+
+  it("extracts API_KEY from multi-line .env text and hash URL without picking OPENAI_API_KEY", () => {
+    const sampleEnv = [
+      "APP_ENV=production",
+      "OPENAI_API_KEY=sk-or-line15-not-api-key",
+      "API_KEY=jp_real_key_12345 # inline note",
+      "GEMINI_API_KEY=gem-line16",
+    ].join("\n");
+
+    expect(extractApiKeyFromEnvFileText(sampleEnv)).toBe("jp_real_key_12345");
+    expect(extractApiKey(sampleEnv)).toBe("jp_real_key_12345");
+
+    setStoredApiKey("");
+    window.location.hash = "#api_key=jp_hash_token_999";
+    expect(consumeAuthHashFromUrl()).toBe(true);
+    expect(getStoredApiKey()).toBe("jp_hash_token_999");
+    expect(window.location.hash).toBe("");
+    setStoredApiKey("");
   });
 });

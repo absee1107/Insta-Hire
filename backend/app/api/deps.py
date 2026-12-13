@@ -2,17 +2,57 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import secrets
+import time
 from collections.abc import Generator
 from dataclasses import dataclass
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Cookie, Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.db import get_db_session
 from app.models import CandidateProfile
+
+SESSION_COOKIE_NAME = "jobpilot_session"
+_SESSION_PREFIX = "jp_sess_"
+
+
+def create_session_token(settings: Settings, ttl_seconds: int = 30 * 86400) -> str:
+    """Create a short-format HMAC-SHA256 session token bound to backend API_KEY."""
+    exp = int(time.time()) + max(60, ttl_seconds)
+    payload = str(exp)
+    secret = settings.api_key.get_secret_value().encode("utf-8")
+    sig = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{_SESSION_PREFIX}{payload}.{sig}"
+
+
+def verify_session_token(token: str | None, settings: Settings) -> bool:
+    """Verify an HMAC-signed session token issued by /auth/login."""
+    if not token or not token.startswith(_SESSION_PREFIX):
+        return False
+    body = token[len(_SESSION_PREFIX) :]
+    if "." not in body:
+        return False
+    payload, sig = body.split(".", 1)
+    if not payload.isdigit() or not sig:
+        return False
+    if int(payload) < int(time.time()):
+        return False
+    secret = settings.api_key.get_secret_value().encode("utf-8")
+    expected_sig = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return secrets.compare_digest(sig, expected_sig)
+
+
+def is_valid_auth_credential(candidate: str | None, settings: Settings) -> bool:
+    """Return True if candidate matches backend API_KEY or a valid session token."""
+    if not candidate:
+        return False
+    expected = settings.api_key.get_secret_value()
+    return secrets.compare_digest(candidate, expected) or verify_session_token(candidate, settings)
 
 
 @dataclass(frozen=True)
@@ -37,19 +77,30 @@ def get_db(request: Request) -> Generator[Session, None, None]:
 
 def verify_api_key(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    session_cookie: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
     settings: Settings = Depends(get_app_settings),
 ) -> None:
-    """Enforce single-user X-API-Key authentication on protected routes."""
-    expected = settings.api_key.get_secret_value()
-    if not x_api_key or not secrets.compare_digest(x_api_key, expected):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={
-                "code": "UNAUTHORIZED",
-                "message": "Invalid or missing X-API-Key header.",
-                "details": None,
-            },
-        )
+    """Enforce authentication via X-API-Key, Bearer token, or signed session cookie."""
+    bearer_token: str | None = None
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer_token = authorization[7:].strip() or None
+
+    if (
+        is_valid_auth_credential(x_api_key, settings)
+        or is_valid_auth_credential(bearer_token, settings)
+        or verify_session_token(session_cookie, settings)
+    ):
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail={
+            "code": "UNAUTHORIZED",
+            "message": "Invalid or missing X-API-Key header.",
+            "details": None,
+        },
+    )
 
 
 def get_current_user(

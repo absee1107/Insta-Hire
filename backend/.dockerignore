@@ -3,6 +3,7 @@
 .env.*
 data/
 secrets/
+secrets.txt
 __pycache__/
 *.pyc
 .venv/

@@ -561,48 +561,61 @@ def build_frontend(project_id: str, image: str, api_base_url: str) -> None:
         )
 
 
+def build_secrets_txt_content(config: dict[str, str], api_key: str) -> str:
+    """Consolidate all dotenv secrets/config into one secrets.txt payload for GCP Secret Manager."""
+    openrouter_key = config.get("OPENROUTER_API_KEY", "").strip()
+    openai_key = config.get("OPENAI_API_KEY", "").strip()
+    if not openrouter_key and openai_key.startswith("sk-or-"):
+        openrouter_key = openai_key
+
+    ordered_keys: list[tuple[str, str]] = [
+        ("API_KEY", api_key),
+        ("DASHBOARD_PASSCODE", config.get("DASHBOARD_PASSCODE", "").strip()),
+        ("DATABASE_URL", config.get("DATABASE_URL", "sqlite:///./data/jobpilot.db").strip()),
+        ("LLM_PROVIDER", config.get("LLM_PROVIDER", "auto").strip() or "auto"),
+        ("GEMINI_API_KEY", config.get("GEMINI_API_KEY", "").strip()),
+        ("GEMINI_MODEL", config.get("GEMINI_MODEL", "").strip()),
+        ("OPENROUTER_API_KEY", openrouter_key),
+        ("OPENROUTER_MODEL", config.get("OPENROUTER_MODEL", "").strip()),
+        ("OPENROUTER_BASE_URL", config.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()),
+        ("SEARCH_PROVIDER", config.get("SEARCH_PROVIDER", "").strip()),
+        ("SEARCH_API_KEY", config.get("SEARCH_API_KEY", "").strip()),
+        ("GOOGLE_CSE_CX", config.get("GOOGLE_CSE_CX", "").strip()),
+        ("MAIL_PROVIDER", config.get("MAIL_PROVIDER", "gmail").strip() or "gmail"),
+        ("SMTP_HOST", config.get("SMTP_HOST", "").strip()),
+        ("SMTP_PORT", (config.get("SMTP_PORT", "587") or "587").strip()),
+        ("SMTP_USER", config.get("SMTP_USER", "").strip()),
+        ("SMTP_PASS", config.get("SMTP_PASS", "").strip()),
+        ("MAIL_USERNAME", config.get("MAIL_USERNAME", "").strip()),
+        ("MAIL_PASSWORD", config.get("MAIL_PASSWORD", "").strip()),
+        ("MAIL_FROM", config.get("MAIL_FROM", "").strip()),
+        ("MAIL_SERVER", config.get("MAIL_SERVER", "").strip()),
+        ("SEND_MODE", config.get("SEND_MODE", "DRAFT_ONLY").strip() or "DRAFT_ONLY"),
+        ("SCHEDULE_CRON", config.get("SCHEDULE_CRON", "0 7 * * *").strip() or "0 7 * * *"),
+        ("MAX_JOBS_PER_RUN", (config.get("MAX_JOBS_PER_RUN", "15") or "15").strip()),
+        ("MAX_EMAILS_PER_DAY", (config.get("MAX_EMAILS_PER_DAY", "10") or "10").strip()),
+    ]
+    lines = [f"{k}={v}" for k, v in ordered_keys if v != ""]
+    return "\n".join(lines) + "\n"
+
+
+def write_secrets_txt_file(config: dict[str, str], api_key: str) -> Path:
+    """Write consolidated secrets.txt locally (git/docker ignored) with safe permissions."""
+    secrets_path = ROOT / "secrets.txt"
+    content = build_secrets_txt_content(config, api_key)
+    secrets_path.write_text(content, encoding="utf-8")
+    if os.name != "nt":
+        secrets_path.chmod(0o600)
+    return secrets_path
+
+
 def configured_secret_values(
     config: dict[str, str], api_key: str
 ) -> tuple[dict[str, str], dict[str, str]]:
     env_secrets: dict[str, str] = {}
-    secret_values = (
-        ("API_KEY", api_key, secret_name(config, "API_KEY", "jobpilot-api-key")),
-        (
-            "GEMINI_API_KEY",
-            config.get("GEMINI_API_KEY", ""),
-            secret_name(config, "GEMINI_API_KEY", "jobpilot-gemini-api-key"),
-        ),
-        (
-            "OPENROUTER_API_KEY",
-            config.get("OPENROUTER_API_KEY", ""),
-            secret_name(config, "OPENROUTER_API_KEY", "jobpilot-openrouter-api-key"),
-        ),
-        (
-            "SEARCH_API_KEY",
-            config.get("SEARCH_API_KEY", ""),
-            secret_name(config, "SEARCH_API_KEY", "jobpilot-search-api-key"),
-        ),
-        (
-            "SMTP_PASS",
-            config.get("SMTP_PASS", ""),
-            secret_name(config, "SMTP_PASS", "jobpilot-smtp-password"),
-        ),
-        (
-            "MAIL_PASSWORD",
-            config.get("MAIL_PASSWORD", ""),
-            secret_name(config, "MAIL_PASSWORD", "jobpilot-mail-password"),
-        ),
-        (
-            "DATABASE_URL",
-            config.get("DATABASE_URL", "sqlite:///./data/jobpilot.db"),
-            secret_name(config, "DATABASE_URL", "jobpilot-database-url"),
-        ),
-    )
-    for variable, value, name in secret_values:
-        if value:
-            env_secrets[variable] = name
+    env_bundle_secret = secret_name(config, "ENV_SECRETS", "jobpilot-env-secrets")
+    file_secrets: dict[str, str] = {"/app/secrets/secrets.txt": env_bundle_secret}
 
-    file_secrets: dict[str, str] = {}
     token_file = resolve_file_path(config.get("GMAIL_TOKEN_FILE", "").strip())
     mail_provider = config.get("MAIL_PROVIDER", "gmail").strip().lower()
     if mail_provider == "gmail" and token_file is None:
@@ -627,22 +640,17 @@ def publish_secrets(
     env_secrets: dict[str, str],
     file_secrets: dict[str, str],
 ) -> None:
-    secret_values = {
-        "API_KEY": api_key,
-        "GEMINI_API_KEY": config.get("GEMINI_API_KEY", ""),
-        "OPENROUTER_API_KEY": config.get("OPENROUTER_API_KEY", ""),
-        "SEARCH_API_KEY": config.get("SEARCH_API_KEY", ""),
-        "SMTP_PASS": config.get("SMTP_PASS", ""),
-        "MAIL_PASSWORD": config.get("MAIL_PASSWORD", ""),
-        "DATABASE_URL": config.get("DATABASE_URL", "sqlite:///./data/jobpilot.db"),
-    }
-    for variable, secret_id in env_secrets.items():
-        ensure_secret(secret_id, secret_values[variable].encode("utf-8"), project_id)
+    secrets_path = write_secrets_txt_file(config, api_key)
+    env_bundle_secret = file_secrets["/app/secrets/secrets.txt"]
+    ensure_secret(env_bundle_secret, secrets_path.read_bytes(), project_id)
 
     token_file = resolve_file_path(config.get("GMAIL_TOKEN_FILE", "").strip())
-    if token_file is not None:
-        for secret_id in file_secrets.values():
-            ensure_secret(secret_id, token_file.read_bytes(), project_id)
+    if token_file is not None and "/app/secrets/gmail_token.json" in file_secrets:
+        ensure_secret(
+            file_secrets["/app/secrets/gmail_token.json"],
+            token_file.read_bytes(),
+            project_id,
+        )
 
     secret_ids = set(env_secrets.values()) | set(file_secrets.values())
     for secret_id in sorted(secret_ids):
@@ -670,6 +678,8 @@ def base_environment(
         "GCP_REGION": region,
         "GCP_RUN_JOB_NAME": job_name,
         "GCP_SCHEDULER_JOB_NAME": scheduler_name,
+        "GCP_ENV_SECRET_NAME": secret_name(config, "ENV_SECRETS", "jobpilot-env-secrets"),
+        "ENV_SECRETS_FILE": "/app/secrets/secrets.txt",
         "FRONTEND_ORIGIN": frontend_origin,
         "TZ": config.get("TZ", "Asia/Kolkata"),
         "DATA_DIR": "/tmp/jobpilot-data",
@@ -857,6 +867,7 @@ def configure_scheduler(
             scheduler_name,
             f"--location={region}",
             f"--project={project_id}",
+            "--format=json",
         ],
         capture_output=True,
         allow_failure=True,

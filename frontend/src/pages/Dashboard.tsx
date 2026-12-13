@@ -294,7 +294,7 @@ export function Dashboard() {
       <div className="jobspot-card border-[#FF7675]/50 bg-[#FF7675]/10 p-5 text-sm text-[#2D3436] dark:text-red-200 flex flex-wrap items-center justify-between gap-3">
         <span>
           {isUnauthorized
-            ? "Unauthorized (401): Check API_KEY in the root or backend .env file, then restart both the backend and Vite."
+            ? "Unauthorized (401): Unlock the dashboard by loading your .env or secrets.txt file, or pasting API_KEY."
             : "Backend unreachable on port 8000. Start the backend server (uvicorn app.main:app --port 8000) or Docker Compose."}
         </span>
         {isUnauthorized && (
@@ -303,7 +303,7 @@ export function Dashboard() {
             onClick={() => window.dispatchEvent(new CustomEvent("jobpilot:open-api-key-modal"))}
             className="rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white px-4 py-1.5 text-xs font-semibold shadow-purple"
           >
-            Set API Key
+            Unlock / Load .env
           </button>
         )}
       </div>

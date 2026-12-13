@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 secrets/
+secrets.txt
 *.pem
 *.key
 gmail_token.json

@@ -95,3 +95,64 @@ def test_new_scheduler_is_paused_before_configured_schedule_is_applied(
     assert calls[2][0:3] == ("scheduler", "jobs", "update")
     assert "--schedule=0 7 * * *" in calls[2]
     assert f"--description={deploy_gcp.ACTIVE_SCHEDULER_DESCRIPTION}" in calls[2]
+
+
+def test_existing_scheduler_describe_uses_json_format(monkeypatch) -> None:
+    seen_commands: list[list[str]] = []
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(command, **kwargs):
+        seen_commands.append(command)
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=b'{"state":"PAUSED","description":"JobPilot daily job search automation (paused until approved)"}',
+            stderr=b"",
+        )
+
+    monkeypatch.setattr(deploy_gcp, "run", fake_run)
+    monkeypatch.setattr(deploy_gcp, "gcloud", lambda *args, **kwargs: calls.append(args))
+
+    deploy_gcp.configure_scheduler(
+        "demo-project",
+        "asia-south1",
+        "jobpilot-search-agent",
+        "jobpilot-search-daily",
+        "0 7 * * *",
+        "Asia/Kolkata",
+        "123456789-compute@developer.gserviceaccount.com",
+    )
+
+    assert "--format=json" in seen_commands[0]
+    assert len(calls) == 1
+    assert calls[0][0:3] == ("scheduler", "jobs", "update")
+
+
+def test_secrets_txt_bundle_and_config_dotenv_hydration(tmp_path: Path, monkeypatch) -> None:
+    content = deploy_gcp.build_secrets_txt_content(
+        {
+            "DATABASE_URL": "sqlite:///./data/jobpilot.db",
+            "GEMINI_API_KEY": "gem-test-key",
+            "OPENAI_API_KEY": "sk-or-v1-test-openrouter",
+            "MAIL_PROVIDER": "outlook",
+        },
+        api_key="api-test-123456789012345678901234",
+    )
+    assert "API_KEY=api-test-123456789012345678901234" in content
+    assert "GEMINI_API_KEY=gem-test-key" in content
+    assert "OPENROUTER_API_KEY=sk-or-v1-test-openrouter" in content
+
+    sec_file = tmp_path / "secrets.txt"
+    sec_file.write_text(content, encoding="utf-8")
+    monkeypatch.setenv("ENV_SECRETS_FILE", str(sec_file))
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    from app.config import load_gcp_dotenv_secrets
+    import os
+
+    load_gcp_dotenv_secrets()
+    assert os.environ["API_KEY"] == "api-test-123456789012345678901234"
+    assert os.environ["GEMINI_API_KEY"] == "gem-test-key"
+    assert os.environ["OPENROUTER_API_KEY"] == "sk-or-v1-test-openrouter"
