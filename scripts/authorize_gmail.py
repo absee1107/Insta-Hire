@@ -11,6 +11,26 @@ ROOT = Path(__file__).resolve().parents[1]
 SCOPE = ["https://www.googleapis.com/auth/gmail.compose"]
 
 
+def _find_credentials(explicit: Path) -> Path:
+    if explicit.is_file():
+        return explicit
+    candidates = [
+        ROOT / "credentials.json",
+        ROOT / "backend" / "secrets" / "gmail_credentials.json",
+        *sorted(ROOT.glob("client_secret_*.json")),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        "OAuth client credentials not found (checked credentials.json, "
+        "backend/secrets/gmail_credentials.json, and client_secret_*.json).\n"
+        "Create a Desktop App OAuth Client ID in Google Cloud Console:\n"
+        "  https://console.cloud.google.com/apis/credentials?project=project-5a8ddd45-8003-48cf-807\n"
+        "Download the JSON and save it as credentials.json in the project root, then rerun."
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Authorize JobPilot Gmail sending.")
     parser.add_argument("--credentials", type=Path, default=ROOT / "credentials.json")
@@ -21,13 +41,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if not args.credentials.is_file():
-        raise FileNotFoundError(
-            f"OAuth client credentials not found: {args.credentials}. "
-            "Download a Desktop OAuth client from Google Cloud Console."
-        )
+    creds_path = _find_credentials(args.credentials)
     credentials = InstalledAppFlow.from_client_secrets_file(
-        str(args.credentials), scopes=SCOPE
+        str(creds_path), scopes=SCOPE
     ).run_local_server(port=0, access_type="offline", prompt="consent")
     args.token.parent.mkdir(parents=True, exist_ok=True)
     args.token.write_text(credentials.to_json(), encoding="utf-8")

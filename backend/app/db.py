@@ -48,8 +48,10 @@ def _attach_sqlite_pragmas(engine: Engine) -> None:
     def set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA synchronous=NORMAL;")
+        cursor.execute("PRAGMA temp_store=MEMORY;")
         cursor.execute("PRAGMA foreign_keys=ON;")
-        cursor.execute("PRAGMA busy_timeout=5000;")
+        cursor.execute("PRAGMA busy_timeout=30000;")
         cursor.close()
 
 
@@ -61,6 +63,7 @@ def create_db_engine(database_url: str) -> Engine:
 
     if database_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+        connect_args["timeout"] = 30.0
         if is_memory:
             engine_kwargs["poolclass"] = StaticPool
 

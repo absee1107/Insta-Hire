@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, FileText, Loader2, MailPlus, MapPin, Send } from "lucide-react";
+import { Bookmark, CheckCircle2, ExternalLink, FileText, Loader2, MailPlus, MapPin, Search, Send } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api } from "../api/client";
+import { api, downloadProtectedFile } from "../api/client";
 import { useToast } from "../hooks/useToast";
 import type { JobListItem } from "../types/api";
 import { MatchRing } from "./MatchRing";
@@ -11,9 +11,11 @@ import { StatusBadge } from "./StatusBadge";
 interface JobCardProps {
   job: JobListItem;
   onViewDetails: (jobId: number) => void;
+  isBookmarked?: boolean;
+  onToggleBookmark?: (jobId: number) => void;
 }
 
-export function JobCard({ job, onViewDetails }: JobCardProps) {
+export function JobCard({ job, onViewDetails, isBookmarked = false, onToggleBookmark }: JobCardProps) {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
 
@@ -21,6 +23,26 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
   const [showEmailPrompt, setShowEmailPrompt] = useState(false);
   const [smtpModalOpen, setSmtpModalOpen] = useState(false);
   const [smtpToInput, setSmtpToInput] = useState(job.recruiter_email || "");
+  const [smtpError, setSmtpError] = useState<string | null>(null);
+  const [searchFallbackUrl, setSearchFallbackUrl] = useState<string | null>(null);
+
+  const findContactMutation = useMutation({
+    mutationFn: () => api.findJobContact(job.id),
+    onSuccess: (res) => {
+      if (res.found && res.email) {
+        setManualEmail(res.email);
+        setSmtpToInput(res.email);
+        setSearchFallbackUrl(null);
+        pushToast(res.message, "success");
+        void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+        void queryClient.invalidateQueries({ queryKey: ["dashboard-jobs-preview"] });
+      } else {
+        setSearchFallbackUrl(res.search_url || null);
+        pushToast(res.message, "info");
+      }
+    },
+    onError: (err: Error) => pushToast(err.message, "error"),
+  });
 
   const monogram = (job.company_name || "JP")
     .split(/\s+/)
@@ -40,11 +62,18 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
       api.createJobOutlookDraft(job.id, overrideEmail?.trim() || undefined),
     onSuccess: (res) => {
       setShowEmailPrompt(false);
+      if (!res.opened_in_outlook && res.eml_path) {
+        const safeName = `${job.company_name}_${job.title}`.replace(/[^a-zA-Z0-9_-]+/g, "_");
+        void downloadProtectedFile(
+          `/files?path=${encodeURIComponent(res.eml_path)}`,
+          `Draft_${safeName}.eml`
+        ).catch((err: Error) => pushToast(err.message || "Failed to download .eml draft.", "error"));
+      }
       pushToast(
         res.opened_in_outlook
           ? "Outlook Draft Opened. Please review and send."
           : res.message,
-        res.opened_in_outlook ? "success" : "info"
+        res.opened_in_outlook || res.eml_path ? "success" : "info"
       );
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-jobs-preview"] });
@@ -81,7 +110,9 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
         to_addr: smtpToInput.trim() || manualEmail.trim() || undefined,
         confirm_send: true,
       }),
+    onMutate: () => setSmtpError(null),
     onSuccess: (res) => {
+      setSmtpError(null);
       setSmtpModalOpen(false);
       pushToast(res.message || "Sent directly via SMTP.", "success");
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
@@ -89,50 +120,88 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
       void queryClient.invalidateQueries({ queryKey: ["applications"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
     },
-    onError: (err: Error) => pushToast(err.message, "error"),
+    onError: (err: Error) => {
+      setSmtpError(err.message);
+      pushToast(err.message, "error");
+    },
   });
 
   const canDraft =
     stage !== "Sent" && (job.status === "SHORTLISTED" || job.application_id !== null);
 
+  const isGreenPill =
+    modeTag.toLowerCase().includes("part") ||
+    modeTag.toLowerCase().includes("contract") ||
+    modeTag.toLowerCase().includes("freelance");
+  const salaryLabel =
+    job.salary_text?.trim() ||
+    (job.benchmark_p50 ? `~${job.benchmark_p50} LPA (P50)` : "Competitive");
+
   return (
-    <article className="jobspot-card jobspot-card-interactive p-5 flex flex-col justify-between gap-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="h-11 w-11 rounded-xl bg-[#EAE5FF] dark:bg-[#29234A] text-[#6C5CE7] dark:text-[#A29BFE] font-bold text-sm flex items-center justify-center shrink-0">
+    <article className="reference-job-card p-5 flex flex-col justify-between gap-3.5">
+      {/* Top Row: Title + Bookmark */}
+      <div className="space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <h3 className="font-bold text-[15px] leading-snug text-[#1F1B2E] dark:text-white line-clamp-2">
+            {job.title}
+          </h3>
+          <button
+            type="button"
+            onClick={() => onToggleBookmark?.(job.id)}
+            aria-label={isBookmarked ? `Remove bookmark for ${job.title}` : `Bookmark ${job.title}`}
+            className={`p-1.5 rounded-lg shrink-0 transition ${
+              isBookmarked
+                ? "text-[#6A00D4] bg-[#EDE5FA]"
+                : "text-[#6B647A] hover:text-[#6A00D4] hover:bg-[#EDE5FA]/60"
+            }`}
+          >
+            <Bookmark className={`h-4 w-4 ${isBookmarked ? "fill-[#6A00D4]" : ""}`} />
+          </button>
+        </div>
+
+        {/* Tag Pill + Salary */}
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span
+            className={`px-2 py-0.5 rounded font-bold uppercase tracking-wide ${
+              isGreenPill
+                ? "bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300"
+                : "bg-[#EDE5FA] text-[#6A00D4] dark:bg-[#2E1F47] dark:text-[#D8B4FE]"
+            }`}
+          >
+            {modeTag}
+          </span>
+          <span className="text-[#6B647A] dark:text-slate-400 truncate">
+            Salary: {salaryLabel}
+          </span>
+        </div>
+      </div>
+
+      {/* Company Row + Compact Match Ring */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-10 w-10 rounded-lg bg-white dark:bg-[#29234A] border border-[#EDE5FA] dark:border-slate-700 text-[#6A00D4] dark:text-[#B88CEB] font-extrabold text-xs flex items-center justify-center shrink-0 shadow-soft">
             {monogram || "JP"}
           </div>
           <div className="min-w-0">
-            <h3 className="font-semibold text-[15px] leading-snug text-[#2D3436] dark:text-white truncate">
-              {job.title}
-            </h3>
-            <p className="text-xs text-[#636E72] dark:text-slate-400 truncate mt-0.5">
+            <p className="text-sm font-semibold text-[#1F1B2E] dark:text-white truncate">
               {job.company_name}
             </p>
-            <p className="inline-flex items-center gap-1 text-xs text-[#636E72] dark:text-slate-400 mt-1">
-              <MapPin className="h-3 w-3 text-[#6C5CE7]" />
+            <p className="inline-flex items-center gap-1 text-xs text-[#6B647A] dark:text-slate-400 truncate">
+              <MapPin className="h-3 w-3 text-[#6A00D4] shrink-0" />
               <span className="truncate">{job.location || "India"}</span>
             </p>
           </div>
         </div>
-        <MatchRing score={job.fit_score} />
+        <MatchRing score={job.fit_score} size={42} />
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span
-          className={`px-3 py-1 rounded-full text-[11px] font-semibold ${
-            isRemote
-              ? "bg-[#00CEC9]/15 text-[#008E8A] dark:text-[#00CEC9]"
-              : "bg-[#A29BFE]/20 text-[#5A4BCC] dark:text-[#A29BFE]"
-          }`}
-        >
-          {modeTag}
-        </span>
-        <span className="px-3 py-1 rounded-full text-[11px] font-medium bg-[#F3F0FF] text-[#6C5CE7] dark:bg-[#29234A] dark:text-[#A29BFE]">
+      {/* Source / ATS / Status Row */}
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#221E38] border border-[#EDE5FA] dark:border-slate-700 text-[#6B647A] dark:text-slate-300 font-medium">
           {job.source_portal}
         </span>
         {job.ats_score !== null && job.ats_score !== undefined && (
-          <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-[#55EFC4]/25 text-[#007B5E] dark:text-[#55EFC4]">
+          <span className="px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#15803D] dark:bg-emerald-950/60 dark:text-emerald-300 font-semibold">
             ATS {job.ats_score} ({job.resume_variant ?? "A"})
           </span>
         )}
@@ -158,44 +227,80 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
       )}
 
       {needsManualEmail && canDraft && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!manualEmail.trim()) {
-              pushToast("Enter an HR / recruiter email address first.", "error");
-              return;
-            }
-            draftMutation.mutate(manualEmail.trim());
-          }}
-          className="flex items-center gap-2 rounded-xl bg-[#FFF8E7] dark:bg-[#2A2318] border border-[#FDCB6E]/60 px-2.5 py-2"
-        >
-          <input
-            type="email"
-            value={manualEmail}
-            onChange={(e) => setManualEmail(e.target.value)}
-            placeholder="Enter HR email (e.g. hr@company.com)"
-            aria-label={`HR email for ${job.title}`}
-            className="flex-1 min-w-0 bg-white dark:bg-[#171525] border border-[#E2E8F0] dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:border-[#6C5CE7]"
-          />
-          <button
-            type="submit"
-            disabled={draftMutation.isPending}
-            className="rounded-lg bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white px-2.5 py-1 text-[11px] font-semibold shrink-0"
+        <div className="space-y-1.5 rounded-xl bg-[#FFF9EB] dark:bg-[#2A2318] border border-[#FDCB6E]/60 p-2.5">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!manualEmail.trim()) {
+                pushToast("Enter an HR / recruiter email address first.", "error");
+                return;
+              }
+              draftMutation.mutate(manualEmail.trim());
+            }}
+            className="flex items-center gap-2"
           >
-            {draftMutation.isPending ? "Saving..." : "Save & Draft"}
-          </button>
-        </form>
+            <input
+              type="email"
+              value={manualEmail}
+              onChange={(e) => setManualEmail(e.target.value)}
+              placeholder="Enter HR email (e.g. hr@company.com)"
+              aria-label={`HR email for ${job.title}`}
+              className="flex-1 min-w-0 bg-white dark:bg-[#171525] border border-[#E2E8F0] dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#40189D]"
+            />
+            <button
+              type="submit"
+              disabled={draftMutation.isPending}
+              className="rounded-lg bg-[#40189D] hover:bg-[#31107E] text-white px-3 py-1.5 text-[11px] font-semibold shrink-0 whitespace-nowrap"
+            >
+              {draftMutation.isPending ? "Saving..." : "Save & Draft"}
+            </button>
+          </form>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <button
+              type="button"
+              disabled={findContactMutation.isPending}
+              onClick={() => findContactMutation.mutate()}
+              className="inline-flex items-center gap-1 font-semibold text-[#40189D] dark:text-[#B88CEB] hover:underline disabled:opacity-60"
+            >
+              {findContactMutation.isPending ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Search className="h-3 w-3" />
+              )}
+              <span>{findContactMutation.isPending ? "Searching..." : "Find HR Email"}</span>
+            </button>
+            {searchFallbackUrl && (
+              <a
+                href={searchFallbackUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#45A5FF] hover:underline"
+              >
+                <span>Search Google</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+          </div>
+        </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EBEEF5] dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => onViewDetails(job.id)}
+          className="rounded-lg border border-[#D9D5EC] bg-white dark:bg-[#221E38] text-[#40189D] dark:text-[#D8B4FE] px-3 py-2 text-xs font-semibold hover:bg-[#F4F2FC] transition whitespace-nowrap"
+        >
+          View details
+        </button>
+
         {stage === "Draft_Popup_Opened" && job.application_id ? (
           <button
             type="button"
             disabled={markSentMutation.isPending}
             onClick={() => markSentMutation.mutate()}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#00B894] hover:bg-[#00A383] text-white px-4 py-2 text-xs font-semibold shadow-soft transition"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1AC973] hover:bg-[#15B064] text-white px-3 py-2 text-xs font-semibold shadow-soft transition whitespace-nowrap"
           >
-            <CheckCircle2 className="h-3.5 w-3.5" />
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             <span>{markSentMutation.isPending ? "Saving..." : "Mark as Sent"}</span>
           </button>
         ) : canDraft ? (
@@ -203,22 +308,22 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
             type="button"
             disabled={draftMutation.isPending}
             onClick={() => draftMutation.mutate(manualEmail.trim() || undefined)}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] disabled:opacity-60 text-white px-4 py-2 text-xs font-semibold shadow-purple transition"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#40189D] hover:bg-[#31107E] disabled:opacity-60 text-white px-3 py-2 text-xs font-semibold shadow-purple transition whitespace-nowrap"
           >
             {draftMutation.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
             ) : (
-              <MailPlus className="h-3.5 w-3.5" />
+              <MailPlus className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span>{draftMutation.isPending ? "Generating Draft..." : "Draft in Outlook"}</span>
+            <span>{draftMutation.isPending ? "Drafting..." : "Draft in Outlook"}</span>
           </button>
         ) : (
           <button
             type="button"
             onClick={() => onViewDetails(job.id)}
-            className="flex-1 rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white px-4 py-2 text-xs font-semibold shadow-purple transition"
+            className="flex-1 rounded-lg bg-[#40189D] hover:bg-[#31107E] text-white px-3 py-2 text-xs font-semibold shadow-purple transition whitespace-nowrap"
           >
-            View Details
+            Apply now
           </button>
         )}
 
@@ -226,33 +331,26 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
           <button
             type="button"
             onClick={() => {
+              setSmtpError(null);
               setSmtpToInput(manualEmail.trim() || job.recruiter_email || "");
               setSmtpModalOpen(true);
             }}
             title="Confirm & Send directly via SMTP with Resume & Cover Letter"
-            className="inline-flex items-center gap-1 rounded-full border border-[#00CEC9]/60 text-[#008E8A] dark:text-[#00CEC9] px-3 py-2 text-xs font-semibold hover:bg-[#00CEC9]/10 transition"
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#D4C2F2] bg-white dark:bg-[#221E38] text-[#6A00D4] dark:text-[#D8B4FE] px-2.5 py-2 text-xs font-semibold hover:bg-[#EDE5FA]/60 transition"
           >
             <Send className="h-3.5 w-3.5" />
             <span>Send SMTP</span>
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => onViewDetails(job.id)}
-          className="rounded-full border border-[#6C5CE7]/40 text-[#6C5CE7] dark:text-[#A29BFE] px-3 py-2 text-xs font-semibold hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] transition"
-        >
-          Details
-        </button>
-
         {job.application_id && (
           <Link
             to={`/applications/${job.application_id}`}
             title="Tailor Resume & Open Application Bundle"
             aria-label={`Open application bundle for ${job.title}`}
-            className="inline-flex items-center justify-center h-9 w-9 rounded-full border border-[#6C5CE7]/40 text-[#6C5CE7] hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] transition"
+            className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-[#D4C2F2] bg-white dark:bg-[#221E38] text-[#6A00D4] hover:bg-[#EDE5FA]/60 transition"
           >
-            <FileText className="h-4 w-4" />
+            <FileText className="h-3.5 w-3.5" />
           </Link>
         )}
       </div>
@@ -287,6 +385,11 @@ export function JobCard({ job, onViewDetails }: JobCardProps) {
               <p>
                 <strong>Attachments:</strong> Tailored Resume DOCX + Cover Letter DOCX
               </p>
+              {smtpError && (
+                <p className="rounded-lg bg-[#FF7675]/15 text-[#C0392B] dark:text-red-300 px-3 py-2">
+                  {smtpError}
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

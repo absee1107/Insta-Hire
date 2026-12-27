@@ -133,7 +133,10 @@ def generate_bid_proposal(
                 f"Verified Skills ONLY (never invent new tools or projects): {skills_str}\n"
                 f"Return plain text with 3 short paragraphs: Greeting & Relevance Hook, Delivery Plan/Milestones, Call to Action."
             )
-            generated = gemini.generate_text(prompt, temperature=0.2)
+            generated = gemini.generate(
+                "You are a concise freelance proposal writer. Only use verified skills and never invent tools or projects.",
+                prompt,
+            )
             if generated and "{{" not in generated and "[[" not in generated and len(generated.strip()) >= 80:
                 return {
                     "proposal_text": generated.strip(),

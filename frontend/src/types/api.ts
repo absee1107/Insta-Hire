@@ -658,3 +658,100 @@ export interface CurriculumWeekItem {
   status: "Pending" | "Done" | "Partial" | "Skipped";
   ts: string;
 }
+
+export interface EmailAccountState {
+  id: string;
+  provider: "gmail" | "outlook_local" | "smtp" | string;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  status: "Connected" | "Disconnected" | "Token_Expired" | "Error" | "Needs_Manual_Review" | string;
+  scopes: string[];
+  has_token: boolean;
+  last_verified: string | null;
+  last_error: string;
+  ts: string | null;
+}
+
+export interface EmailAccountsOverview {
+  gmail: EmailAccountState;
+  outlook_local: EmailAccountState;
+  any_connected: boolean;
+  auto_send: boolean;
+  gmail_credentials_present: boolean;
+}
+
+export interface OutlookHealthExtended {
+  status: string;
+  outlook_running: boolean;
+  logged_in?: boolean;
+  account_name?: string;
+  account_email?: string;
+  user_email?: string;
+  inbox_count?: number;
+  drafts_count?: number;
+  accounts?: Array<{ display_name: string; email: string }>;
+  message?: string;
+}
+
+export interface TrainingPackItem {
+  id: number;
+  topic: string;
+  role: string;
+  skill_level: string;
+  job_id: number | null;
+  syllabus_path: string;
+  practice_path: string;
+  resources: Array<{
+    title: string;
+    url: string;
+    kind?: string;
+    status_code: number | null;
+    verified: boolean;
+  }>;
+  content: {
+    learning_objective: string;
+    primer: string;
+    infographic_steps?: Array<{ step: string; title: string; detail: string; color: string }>;
+    comparison_table?: { title: string; headers: string[]; rows: string[][] };
+    examples?: Array<{ title: string; language: string; code: string; explanation: string }>;
+    pitfalls?: string[];
+    patterns: string[];
+    qa_list: Array<{ difficulty: string; question: string; model_answer: string }>;
+    mini_exercise: string;
+    syllabus: Array<{ week: number; theme: string; outcome: string }>;
+    rubric: string[];
+  };
+  ts: string;
+}
+
+export interface PracticeReviewItem {
+  id: number;
+  upload_id: number;
+  file_name: string;
+  file_type: string;
+  topic: string;
+  job_id: number | null;
+  review_type: string;
+  score: number;
+  status: string;
+  findings: {
+    summary: string;
+    correctness: string[];
+    readability: string[];
+    performance: string[];
+    interview_relevance: string[];
+    missing_keywords: string[];
+    weak_bullets: string[];
+    likely_questions: string[];
+    improvement_actions: string[];
+  };
+  docx_path: string;
+  ts: string;
+}
+
+export interface UsageGuideResponse {
+  title: string;
+  phases: Array<{ phase: string; steps: string[] }>;
+  rules: string[];
+}

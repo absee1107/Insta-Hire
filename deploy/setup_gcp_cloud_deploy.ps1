@@ -38,5 +38,5 @@ gcloud artifacts repositories create jobpilot-repo `
   --description="JobPilot container images" `
   --project=$ProjectId
 
-Write-Host "5. Registering Cloud Deploy pipeline & targets from clouddeploy.yaml..."
-gcloud deploy apply --file=clouddeploy.yaml --region=$Region --project=$ProjectId
+Write-Host "5. Registering Cloud Deploy pipeline & targets from deploy/clouddeploy.yaml..."
+gcloud deploy apply --file="$PSScriptRoot\clouddeploy.yaml" --region=$Region --project=$ProjectId

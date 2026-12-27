@@ -137,3 +137,27 @@ def test_task24_one_click_outlook_draft_guardrails_and_display(tmp_path: Path, m
 
         discarded = tc.post(f"/api/v1/jobs/{job_id}/discard-draft", headers=headers)
         assert discarded.status_code == 200 and discarded.json()["status"] == "Ready_For_Draft"
+
+        # 5. Simulate non-Windows Cloud Run environment -> returns 200 with downloadable .eml draft
+        import app.api.jobs as jobs_api_mod
+
+        monkeypatch.setattr(jobs_api_mod.sys, "platform", "linux")
+        monkeypatch.setattr(
+            jobs_api_mod,
+            "create_outlook_draft",
+            lambda **kwargs: jobs_api_mod.MailDispatchResult(
+                success=False,
+                provider="outlook_com",
+                error="Outlook COM automation requires Windows desktop Microsoft Outlook (pywin32).",
+            ),
+        )
+        cloud_draft = tc.post(
+            f"/api/v1/jobs/{job_id}/create-outlook-draft",
+            headers=headers,
+            json={"to_addr": "hr@orbitdata.in"},
+        )
+        assert cloud_draft.status_code == 200
+        cdata = cloud_draft.json()
+        assert cdata["opened_in_outlook"] is False
+        assert cdata["provider"] == "eml_draft"
+        assert cdata["eml_path"] and Path(cdata["eml_path"]).is_file()

@@ -53,6 +53,7 @@ def execute_daily_run(
         or build_search_provider(
             settings.search_provider,
             settings.search_api_key.get_secret_value(),
+            cx=settings.google_cse_cx,
         ),
         mail_provider=mail_provider or build_email_provider(settings),
         fetcher=fetcher or WebFetcher(),

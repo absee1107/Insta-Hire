@@ -36,8 +36,23 @@ from app.models import (
     JobScore,
     ResponseLog,
     SalaryBenchmark,
+    SuppressedAddress,
 )
 from app.repositories import change_context
+
+
+def count_emails_sent_today(db: Session) -> int:
+    """Return the count of outbound emails sent today (UTC date prefix)."""
+    today_prefix = utc_now_iso()[:10]
+    return len(
+        db.execute(
+            select(Email.id).where(
+                Email.direction == EmailDirection.OUT,
+                Email.status == EmailStatus.SENT,
+                Email.sent_at.like(f"{today_prefix}%"),
+            )
+        ).scalars().all()
+    )
 from app.schemas.applications import (
     ApplicationDetailRead,
     ApplicationListItem,
@@ -460,6 +475,32 @@ def send_application_draft(
                 },
             )
 
+        suppressed = db.execute(
+            select(SuppressedAddress)
+            .where(SuppressedAddress.email == email.to_addr.strip().lower())
+            .limit(1)
+        ).scalar_one_or_none()
+        if suppressed is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "SUPPRESSED_RECIPIENT",
+                    "message": f"Recipient '{email.to_addr}' is on suppression list ({suppressed.reason}).",
+                    "details": None,
+                },
+            )
+
+        sent_today = count_emails_sent_today(db)
+        if sent_today >= settings.max_emails_per_day:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "code": "DAILY_SEND_CAP_REACHED",
+                    "message": f"Daily email send cap ({settings.max_emails_per_day}) reached.",
+                    "details": None,
+                },
+            )
+
         provider = build_email_provider(settings)
         profile = db.execute(select(CandidateProfile).limit(1)).scalar_one_or_none()
         from_addr = profile.email if profile else ""
@@ -468,9 +509,16 @@ def send_application_draft(
         if not result.success:
             email.status = EmailStatus.FAILED
             db.commit()
+            err_msg = result.error
+            if "invalid_client" in err_msg or "invalid_grant" in err_msg:
+                err_msg = (
+                    f"{err_msg} Replace the placeholder/expired gmail_token.json by creating a "
+                    "Desktop OAuth Client ID in Google Cloud Console (credentials.json), running "
+                    "`python scripts/authorize_gmail.py`, and uploading backend/secrets/gmail_token.json."
+                )
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail={"code": "MAIL_SEND_FAILED", "message": result.error, "details": None},
+                detail={"code": "MAIL_SEND_FAILED", "message": err_msg, "details": None},
             )
 
         now_iso = utc_now_iso()

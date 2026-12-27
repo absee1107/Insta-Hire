@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { CheckCircle2, ExternalLink, Kanban, RefreshCw, Table2 } from "lucide-react";
+import { CheckCircle2, ExternalLink, FileSpreadsheet, Kanban, RefreshCw, Table2 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api } from "../api/client";
+import { api, downloadProtectedFile } from "../api/client";
 import { DataTable } from "../components/DataTable";
 import { EmptyState } from "../components/EmptyState";
 import { FitScoreBar } from "../components/FitScoreBar";
@@ -170,6 +170,30 @@ export function Applications() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() =>
+              void downloadProtectedFile("/exports/tracker.xlsx", "Tracker.xlsx")
+                .then(() => pushToast("Downloaded Tracker.xlsx", "success"))
+                .catch(() => pushToast("Excel export failed. Check API key in Settings.", "error"))
+            }
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#00B894] hover:bg-[#00A383] text-white px-3 py-1.5 text-xs font-semibold shadow-soft transition"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            <span>Download Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void downloadProtectedFile("/exports/master-tracker.xlsx", "Job_Master_Tracker.xlsx")
+                .then(() => pushToast("Synced & downloaded Job_Master_Tracker.xlsx", "success"))
+                .catch(() => pushToast("Master Excel sync failed. Check API key in Settings.", "error"))
+            }
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#00B894]/50 text-[#007B5E] dark:text-[#55EFC4] px-3 py-1.5 text-xs font-semibold hover:bg-[#55EFC4]/15 transition"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            <span>Master Excel Log</span>
+          </button>
+          <button
+            type="button"
             onClick={() => syncSentMutation.mutate()}
             disabled={syncSentMutation.isPending}
             className="inline-flex items-center gap-1.5 rounded-full border border-[#6C5CE7]/40 text-[#6C5CE7] px-3 py-1.5 text-xs font-semibold hover:bg-[#F3F0FF]"
@@ -256,13 +280,13 @@ export function Applications() {
               return (
                 <section
                   key={col.key}
-                  className={`${hiddenOnMobile} flex-col gap-3 jobspot-card border-t-4 ${col.accent} p-3.5`}
+                  className={`${hiddenOnMobile} flex-col gap-3 jobspot-card border-t-4 ${col.accent} p-3.5 lg:max-h-[calc(100vh-210px)]`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between shrink-0 pb-1 border-b border-slate-100 dark:border-slate-800">
                     <h3 className="text-xs font-bold uppercase tracking-wide text-[#2D3436] dark:text-white">
                       {col.label}
                     </h3>
-                    <span className="h-5 min-w-[20px] px-1.5 rounded-full bg-[#F3F0FF] dark:bg-[#29234A] text-[#6C5CE7] dark:text-[#A29BFE] text-[11px] font-bold flex items-center justify-center">
+                    <span className="h-5 min-w-[20px] px-1.5 rounded-full bg-[#F3F0FF] dark:bg-[#29234A] text-[#40189D] dark:text-[#A29BFE] text-[11px] font-bold flex items-center justify-center">
                       {colItems.length}
                     </span>
                   </div>
@@ -275,7 +299,7 @@ export function Applications() {
                       description={col.emptyDesc}
                     />
                   ) : (
-                    <div className="space-y-2.5">
+                    <div className="space-y-2.5 overflow-y-auto pr-1 min-h-0 flex-1">
                       {colItems.map((app) => (
                         <div
                           key={app.id}

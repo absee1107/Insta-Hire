@@ -6,8 +6,9 @@ import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+DEPLOY_DIR = ROOT_DIR / "deploy"
+if str(DEPLOY_DIR) not in sys.path:
+    sys.path.insert(0, str(DEPLOY_DIR))
 
 deploy_gcp = importlib.import_module("deploy_gcp")
 
@@ -156,3 +157,14 @@ def test_secrets_txt_bundle_and_config_dotenv_hydration(tmp_path: Path, monkeypa
     assert os.environ["API_KEY"] == "api-test-123456789012345678901234"
     assert os.environ["GEMINI_API_KEY"] == "gem-test-key"
     assert os.environ["OPENROUTER_API_KEY"] == "sk-or-v1-test-openrouter"
+
+
+def test_configured_secret_values_use_separate_mount_dirs(tmp_path: Path) -> None:
+    tok = tmp_path / "gmail_token.json"
+    tok.write_text('{"token":"t"}', encoding="utf-8")
+    _, file_secrets = deploy_gcp.configured_secret_values(
+        {"GMAIL_TOKEN_FILE": str(tok), "MAIL_PROVIDER": "gmail"},
+        api_key="api-test-123456789012345678901234",
+    )
+    mount_dirs = {str(Path(path).parent) for path in file_secrets}
+    assert len(mount_dirs) == len(file_secrets)

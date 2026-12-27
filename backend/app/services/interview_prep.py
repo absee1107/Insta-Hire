@@ -163,7 +163,7 @@ def write_interview_prep_docx(
     """Render Stage 6.5 InterviewPrep_{Company}_{Role}.docx under InterviewPrep/."""
     prep_dir = job_folder / "InterviewPrep"
     prep_dir.mkdir(parents=True, exist_ok=True)
-    slug = sanitize_segment(f"InterviewPrep_{company_name}_{job_title}", max_length=90)
+    slug = sanitize_segment(f"InterviewPrep_{company_name}_{job_title}", max_length=45)
     target = non_overwriting_path(prep_dir / f"{slug}.docx")
 
     doc = DocxDocument()

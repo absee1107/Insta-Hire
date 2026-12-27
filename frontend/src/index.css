@@ -3,49 +3,81 @@
 @tailwind utilities;
 
 :root {
-  /* Primary Brand Colors */
-  --brand-primary: #6c5ce7;
-  --brand-hover: #5a4bcc;
-  --brand-light: #a29bfe;
-  --brand-bg: #f3f0ff;
+  /* Jobie Portal Color System */
+  --brand-primary: #40189d;
+  --brand-hover: #31107e;
+  --brand-light: #9e8ceb;
+  --brand-bg: #f5f6fb;
+  --brand-surface: #ffffff;
+
+  /* Jobie KPI & Accent Colors */
+  --jobie-indigo: #4e36e2;
+  --jobie-sky: #45a5ff;
+  --jobie-emerald: #1ac973;
+  --jobie-lime: #95d614;
 
   /* Accent & Status Colors */
-  --accent-cyan: #00cec9;
+  --accent-cyan: #45a5ff;
   --accent-orange: #ff7675;
-  --accent-yellow: #fdcb6e;
-  --accent-green: #55efc4;
+  --accent-yellow: #f59e0b;
+  --accent-green: #1ac973;
 
   /* Neutrals */
-  --text-main: #2d3436;
-  --text-muted: #636e72;
+  --text-main: #1e1b3a;
+  --text-muted: #6e7191;
   --card-bg: #ffffff;
-  --border-color: #e2e8f0;
+  --border-color: #ebeef5;
 
   /* Shadows & Radii */
-  --shadow-sm: 0 2px 4px rgba(108, 92, 231, 0.05);
-  --shadow-md: 0 8px 16px rgba(108, 92, 231, 0.1);
-  --shadow-lg: 0 16px 32px rgba(108, 92, 231, 0.15);
-  --radius-sm: 8px;
-  --radius-md: 16px;
+  --shadow-sm: 0 4px 16px rgba(64, 24, 157, 0.05);
+  --shadow-md: 0 10px 24px rgba(64, 24, 157, 0.11);
+  --shadow-lg: 0 18px 36px rgba(64, 24, 157, 0.16);
+  --radius-sm: 10px;
+  --radius-md: 18px;
   --radius-lg: 24px;
 }
 
+body {
+  background-color: #f5f6fb;
+  color: var(--text-main);
+}
+
+.dark body {
+  background-color: #0e0c1a;
+  color: #f1f5f9;
+}
+
 .jobspot-card {
-  background: var(--card-bg);
+  background: #ffffff;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
-  border: 1px solid rgba(162, 155, 254, 0.18);
-  transition: transform 0.18s ease, box-shadow 0.18s ease;
+  border: 1px solid #ebeef5;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.reference-job-card {
+  background: #ffffff;
+  border-radius: 18px;
+  box-shadow: 0 4px 16px rgba(64, 24, 157, 0.05);
+  border: 1px solid #ebeef5;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.dark .reference-job-card {
+  background: #171429;
+  border-color: rgba(158, 140, 235, 0.16);
 }
 
 .dark .jobspot-card {
-  background: #171525;
-  border-color: rgba(162, 155, 254, 0.14);
+  background: #171429;
+  border-color: rgba(158, 140, 235, 0.14);
 }
 
-.jobspot-card-interactive:hover {
+.jobspot-card-interactive:hover,
+.reference-job-card:hover {
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
+  border-color: rgba(78, 54, 226, 0.28);
 }
 
 /* 3D Flashcard Flip Helpers (Task 15 + Task 21) */

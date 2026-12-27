@@ -7,15 +7,17 @@ import {
   CheckSquare,
   FileSpreadsheet,
   FileText,
+  GraduationCap,
   HandCoins,
   History,
   Home,
   Inbox,
-  KeyRound,
   LayoutDashboard,
   ListChecks,
   Mic,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Settings,
   Sparkles,
@@ -31,25 +33,83 @@ import {
 } from "../api/client";
 import { useToast } from "../hooks/useToast";
 
-const NAV_ITEMS = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/jobs", label: "Jobs", icon: Briefcase },
-  { to: "/applications", label: "Applications", icon: ListChecks },
-  { to: "/approval-queue", label: "Approval Queue", icon: CheckSquare },
-  { to: "/replies", label: "Replies", icon: Inbox },
-  { to: "/resumes", label: "Resumes", icon: FileText },
-  { to: "/runs", label: "Run History", icon: History },
-  { to: "/interview-coach", label: "Interview Coach", icon: Mic },
-  { to: "/story-bank", label: "Story Bank", icon: Sparkles },
-  { to: "/learning-hub", label: "Learning Hub", icon: BookOpen },
-  { to: "/freelance", label: "Freelance Bids", icon: HandCoins },
-  { to: "/settings", label: "Settings", icon: Settings },
+const NAV_GROUPS = [
+  {
+    title: "Main",
+    items: [
+      { to: "/", label: "Dashboard", icon: LayoutDashboard },
+      { to: "/jobs", label: "Jobs", icon: Briefcase },
+      { to: "/applications", label: "Applications", icon: ListChecks },
+    ],
+  },
+  {
+    title: "Outreach",
+    items: [
+      { to: "/approval-queue", label: "Approval Queue", icon: CheckSquare },
+      { to: "/replies", label: "Replies", icon: Inbox },
+      { to: "/freelance", label: "Freelance Bids", icon: HandCoins },
+    ],
+  },
+  {
+    title: "Career Prep",
+    items: [
+      { to: "/trainer", label: "AI Trainer", icon: GraduationCap },
+      { to: "/resumes", label: "Resumes", icon: FileText },
+      { to: "/interview-coach", label: "Interview Coach", icon: Mic },
+      { to: "/story-bank", label: "Story Bank", icon: Sparkles },
+      { to: "/learning-hub", label: "Learning Hub", icon: BookOpen },
+    ],
+  },
+  {
+    title: "System",
+    items: [
+      { to: "/runs", label: "Run History", icon: History },
+      { to: "/settings", label: "Settings", icon: Settings },
+    ],
+  },
 ];
+
+function JobPilotLogoMark({ size = 38 }: { size?: number }) {
+  return (
+    <div
+      style={{ width: size, height: size }}
+      className="rounded-full bg-white flex items-center justify-center shadow-md shrink-0"
+    >
+      <svg width={Math.round(size * 0.6)} height={Math.round(size * 0.6)} viewBox="0 0 24 24" fill="none">
+        <path
+          d="M14.5 3.5V15.5C14.5 18.2614 12.2614 20.5 9.5 20.5C7.3 20.5 5.45 19.1 4.8 17.1"
+          stroke="#40189D"
+          strokeWidth="3.2"
+          strokeLinecap="round"
+        />
+        <circle cx="17.5" cy="7.5" r="2.6" fill="#45A5FF" />
+      </svg>
+    </div>
+  );
+}
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
   const [dark, setDark] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("jobpilot_sidebar_collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("jobpilot_sidebar_collapsed", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [apiKeyInput, setApiKeyInput] = useState(() => getStoredApiKey());
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -78,15 +138,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
       pushToast("Downloaded Tracker.xlsx", "success");
     } catch {
       pushToast("Excel export failed. Check API key in Settings.", "error");
-    }
-  };
-
-  const handleMasterExcelExport = async () => {
-    try {
-      await downloadProtectedFile("/exports/master-tracker.xlsx", "Job_Master_Tracker.xlsx");
-      pushToast("Synced & downloaded Job_Master_Tracker.xlsx", "success");
-    } catch {
-      pushToast("Master Excel sync failed. Check API key in Settings.", "error");
     }
   };
 
@@ -125,16 +176,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[#F3F0FF] dark:bg-[#0F0E17]">
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#F5F6FB] dark:bg-[#0E0C1A]">
       {/* Mobile Compact Header */}
-      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-white/95 dark:bg-[#171525]/95 backdrop-blur border-b border-[#A29BFE]/20 shadow-soft">
-        <div className="flex items-center gap-2">
-          <div className="h-8 w-8 rounded-xl bg-[#6C5CE7] text-white font-extrabold text-xs flex items-center justify-center shadow-purple">
-            JP
-          </div>
+      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[#40189D] text-white shadow-md">
+        <div className="flex items-center gap-2.5">
+          <JobPilotLogoMark size={32} />
           <div>
-            <span className="font-bold text-sm text-[#6C5CE7] dark:text-[#A29BFE]">JobPilot</span>
-            <p className="text-[10px] text-[#636E72]">Jobspot AI Workspace</p>
+            <span className="font-extrabold text-sm tracking-tight">JobPilot</span>
+            <p className="text-[10px] text-white/70">AI Job Copilot</p>
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -142,7 +191,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={() => void handleExcelExport()}
             title="Download Excel Tracker"
-            className="p-2 rounded-full bg-[#55EFC4]/25 text-[#007B5E] dark:text-[#55EFC4]"
+            className="p-2 rounded-full bg-white/15 text-white hover:bg-white/25 transition"
           >
             <FileSpreadsheet className="h-4 w-4" />
           </button>
@@ -150,81 +199,132 @@ export function Layout({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={toggleDark}
             aria-label="Toggle dark mode mobile"
-            className="p-2 rounded-full hover:bg-[#F3F0FF] dark:hover:bg-[#29234A]"
+            className="p-2 rounded-full bg-white/15 text-white hover:bg-white/25 transition"
           >
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
         </div>
       </header>
 
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 bg-white dark:bg-[#171525] border-r border-[#A29BFE]/25 flex-col shrink-0 shadow-soft">
-        <div className="px-5 py-5 border-b border-[#A29BFE]/20 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-[#6C5CE7] text-white font-extrabold text-sm flex items-center justify-center shadow-purple">
-              JP
-            </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight text-[#6C5CE7] dark:text-[#A29BFE]">
-                JobPilot
-              </h1>
-              <p className="text-[11px] text-[#636E72] dark:text-slate-400">Jobspot AI Copilot</p>
-            </div>
+      {/* Modernized Sticky Collapsible Jobie Deep-Purple Sidebar */}
+      <aside
+        className={`hidden md:flex sticky top-0 h-screen relative flex-col shrink-0 bg-gradient-to-b from-[#40189D] via-[#3A1591] to-[#2D0E75] text-white transition-all duration-200 ease-in-out shadow-purple-lg ${
+          collapsed ? "md:w-[78px]" : "md:w-[252px]"
+        }`}
+      >
+        {/* Always-visible floating edge toggle button */}
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          className="absolute -right-3 top-7 z-40 h-6 w-6 rounded-full bg-white text-[#40189D] border border-[#E8E3FA] shadow-md flex items-center justify-center hover:bg-[#F4F2FC] transition"
+        >
+          {collapsed ? (
+            <PanelLeftOpen className="h-3.5 w-3.5" />
+          ) : (
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          )}
+        </button>
+
+        <div
+          className={`flex items-center border-b border-white/10 shrink-0 ${
+            collapsed ? "justify-center px-2 py-4" : "justify-between px-4 py-4"
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <JobPilotLogoMark size={36} />
+            {!collapsed && (
+              <div className="min-w-0">
+                <h1 className="text-lg font-extrabold tracking-tight text-white leading-tight">
+                  JobPilot
+                </h1>
+                <p className="text-[10px] text-white/65 truncate">AI Job Portal Copilot</p>
+              </div>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={toggleDark}
-            aria-label="Toggle dark mode"
-            className="p-2 rounded-full hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] text-[#636E72]"
-          >
-            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
+          {!collapsed && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={toggleDark}
+                aria-label="Toggle dark mode"
+                title="Toggle theme"
+                className="p-1.5 rounded-lg text-white/75 hover:text-white hover:bg-white/15 transition"
+              >
+                {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                aria-label="Collapse sidebar header button"
+                title="Collapse sidebar"
+                className="p-1.5 rounded-lg text-white/75 hover:text-white hover:bg-white/15 transition"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </div>
 
-        <nav aria-label="Primary Navigation" className="flex-1 p-3 space-y-1">
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === "/"}
-              className={({ isActive }) =>
-                `flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all ${
-                  isActive
-                    ? "bg-[#6C5CE7] text-white shadow-purple"
-                    : "text-[#2D3436] dark:text-slate-300 hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] hover:text-[#6C5CE7]"
-                }`
-              }
-            >
-              <Icon className="h-4 w-4" />
-              <span>{label}</span>
-            </NavLink>
+        <nav
+          aria-label="Primary Navigation"
+          className={`flex-1 overflow-y-auto py-4 space-y-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${collapsed ? "px-2.5" : "pl-3 pr-0"}`}
+        >
+          {NAV_GROUPS.map((group) => (
+            <div key={group.title} className="space-y-1">
+              {!collapsed && (
+                <p className="px-3.5 pb-1 text-[10px] font-bold uppercase tracking-widest text-white/45">
+                  {group.title}
+                </p>
+              )}
+              {group.items.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === "/"}
+                  title={collapsed ? label : undefined}
+                  className={({ isActive }) =>
+                    collapsed
+                      ? `flex items-center justify-center h-11 w-full rounded-xl transition-all ${
+                          isActive
+                            ? "bg-white text-[#40189D] shadow-md"
+                            : "text-white/75 hover:text-white hover:bg-white/12"
+                        }`
+                      : `flex items-center gap-3 px-4 py-2.5 text-[13.5px] font-medium transition-all ${
+                          isActive
+                            ? "bg-[#F5F6FB] dark:bg-[#0E0C1A] text-[#40189D] dark:text-white font-bold rounded-l-full shadow-sm"
+                            : "text-white/80 hover:text-white hover:bg-white/10 rounded-l-full"
+                        }`
+                  }
+                >
+                  <Icon className="h-[18px] w-[18px] shrink-0" />
+                  {!collapsed && <span className="truncate">{label}</span>}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
 
-        <div className="p-3.5 border-t border-[#A29BFE]/20 space-y-2">
+        {/* Collapse / Expand Footer Control */}
+        <div className="p-3 border-t border-white/10 flex items-center justify-center">
           <button
             type="button"
-            onClick={() => void handleExcelExport()}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#00B894] hover:bg-[#00A383] text-white px-4 py-2 text-xs font-semibold shadow-soft transition"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition ${
+              collapsed ? "h-10 w-10" : "w-full py-2 px-3"
+            }`}
           >
-            <FileSpreadsheet className="h-4 w-4" />
-            <span>Download Excel</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleMasterExcelExport()}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-[#00B894]/50 text-[#007B5E] dark:text-[#55EFC4] px-3 py-1.5 text-xs font-semibold hover:bg-[#55EFC4]/15 transition"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            <span>Master Excel Log</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowKeyModal(true)}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-[#6C5CE7]/40 text-[#6C5CE7] dark:text-[#A29BFE] px-3 py-1.5 text-xs font-semibold hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] transition"
-          >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span>{getStoredApiKey() ? "API Key Set" : "Set API Key"}</span>
+            {collapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <>
+                <PanelLeftClose className="h-4 w-4" />
+                <span>Collapse Sidebar</span>
+              </>
+            )}
           </button>
         </div>
       </aside>
@@ -278,15 +378,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <span>Practice</span>
         </NavLink>
         <NavLink
-          to="/learning-hub"
+          to="/settings"
           className={({ isActive }) =>
             `flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
               isActive ? "text-[#6C5CE7]" : "text-[#636E72]"
             }`
           }
         >
-          <BookOpen className="h-5 w-5" />
-          <span>Study</span>
+          <Settings className="h-5 w-5" />
+          <span>Profile</span>
         </NavLink>
       </nav>
 

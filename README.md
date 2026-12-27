@@ -1,1081 +1,484 @@
-# 🤖 AI Job Search & Application Agent
+# JobPilot — AI Job Search & Application Agent (v4.0)
 
-An autonomous, intelligent job search and application tool that searches multiple job portals, tailors your resume, generates cover letters, creates email drafts, and tracks your applications — all with human-in-the-loop approval.
-
----
-
-## 📋 Table of Contents
-
-1. [Overview](#-overview)
-2. [Features](#-features)
-3. [Architecture](#-architecture)
-4. [Prerequisites](#-prerequisites)
-5. [Installation](#-installation)
-6. [Configuration](#-configuration)
-7. [GCP Setup](#-gcp-setup)
-8. [Email Integration (Gmail API)](#-email-integration-gmail-api)
-9. [Outlook Integration](#-outlook-integration)
-10. [Scheduler Automation](#-scheduler-automation)
-11. [Dashboard & UI](#-dashboard--ui)
-12. [Job Search Sources](#-job-search-sources)
-13. [Resume Tailoring & Cover Letter](#-resume-tailoring--cover-letter)
-14. [Recruiter Email Discovery](#-recruiter-email-discovery)
-15. [Freelance Bidding](#-freelance-bidding)
-16. [Interview Preparation](#-interview-preparation)
-17. [Deployment Script](#-deployment-script)
-18. [Troubleshooting](#-troubleshooting)
-19. [Project Structure](#-project-structure)
-20. [License](#-license)
+> Autonomous, human-in-the-loop job search, resume tailoring, outreach, tracking, and AI interview training workspace powered by **FastAPI**, **SQLite + Alembic**, **React + Vite + Tailwind CSS**, and **Google Gemini / OpenRouter** (with deterministic offline fallbacks).
 
 ---
 
-## 🎯 Overview
+## Table of Contents
 
-The AI Job Search & Application Agent is a production-grade, semi-autonomous tool designed for professionals who want to automate their job search while maintaining complete control over what gets sent. It:
-
-- **Searches** multiple job portals (LinkedIn, Naukri, JobsAhead, Monster, Indeed, Upwork, and more)
-- **Parses** job descriptions and extracts required skills, emails, and application URLs
-- **Scores** jobs against your profile (0–100 match score)
-- **Tailors** your resume and cover letter per job (never fabricates experience)
-- **Discovers** publicly listed HR/recruiter emails
-- **Creates** Outlook drafts or sends via Gmail API
-- **Tracks** every application with date-wise Excel logs and SQLite DB
-- **Generates** interview prep questionnaires dynamically
-- **Runs daily** via Cloud Scheduler or Windows Task Scheduler
-- **Deploys** via a single GCP script
-
-**Your Profile Context:** GenAI Solution Architect / Delivery Manager with 12+ years of experience leading 2 projects. Core expertise: GenAI, Azure OpenAI, GCP, Databricks, SAS, SQL, Power BI, Alteryx.
+1. [Overview](#1-overview)
+2. [Feature Matrix](#2-feature-matrix)
+3. [Architecture & Repository Layout](#3-architecture--repository-layout)
+4. [Prerequisites](#4-prerequisites)
+5. [Installation & Quick Start](#5-installation--quick-start)
+6. [Configuration & `.env` Precedence](#6-configuration--env-precedence)
+7. [GCP Setup (Optional)](#7-gcp-setup-optional)
+8. [Email Account Integration (Task 32)](#8-email-account-integration-task-32)
+9. [Scheduler Automation](#9-scheduler-automation)
+10. [Dashboard & Jobie UI](#10-dashboard--jobie-ui)
+11. [Job Search Sources & Filters](#11-job-search-sources--filters)
+12. [Resume Tailoring & Cover Letter](#12-resume-tailoring--cover-letter)
+13. [Recruiter Email Discovery](#13-recruiter-email-discovery)
+14. [Freelance Bidding](#14-freelance-bidding)
+15. [Interview Preparation & Learning Layer](#15-interview-preparation--learning-layer)
+16. [AI Trainer Module (Tasks 33 & 34)](#16-ai-trainer-module-tasks-33--34)
+17. [Database Schema & Migrations](#17-database-schema--migrations)
+18. [Excel Tracker](#18-excel-tracker)
+19. [API Endpoints Reference](#19-api-endpoints-reference)
+20. [Daily Execution Workflow](#20-daily-execution-workflow)
+21. [Guardrails & Ethics](#21-guardrails--ethics)
+22. [Verification Checklist](#22-verification-checklist)
+23. [Troubleshooting](#23-troubleshooting)
+24. [Deployment Scripts](#24-deployment-scripts)
+25. [Roadmap (Tasks 1–35)](#25-roadmap-tasks-135)
+26. [README Maintenance Rule & License](#26-readme-maintenance-rule--license)
 
 ---
 
-## ✨ Features
+## 1. Overview
 
-### Job Discovery
-| Feature | Description |
+JobPilot automates daily job discovery and preparation while keeping a **human in the loop** before any email leaves your machine:
+
+- **Discovers** roles across 10+ live public feeds (remote, India-focused, Greenhouse career boards, and freelance gigs) plus optional Google CSE / SerpAPI search.
+- **Sanitizes & Filters** JDs (BeautifulSoup HTML cleanup), enforces India or global-remote geography, and hard-rejects non-tech roles (Sales, Marketing, HR, Recruiter, Finance, Legal) as `SKIP`.
+- **Scores & Shortlists** (`0–100`) against your resume-backed **Facts Ledger** (zero fabricated experience).
+- **Tailors & Packages** ATS-safe DOCX/PDF resumes (`fabrication_guard: PASS` + `Resume_Diff_*.json`), cover letters with company hooks, Profile Cover Sheets, email drafts, and Stage 6.5 `InterviewPrep_*.docx`.
+- **Discovers Contacts** with strict provenance (`jd` → `career_page` → `web_search` → `whois`; never guesses `firstname.lastname@domain`).
+- **Drafts & Sends Safely** via **Local Outlook Desktop** (`Display()` only), **Gmail App Password / OAuth**, or **SMTP** — always draft-first (`SEND_MODE=DRAFT_ONLY`).
+- **Tracks Everything** in SQLite (`backend/data/jobpilot.db`) with immutable `change_log` + date-wise `Job_Master_Tracker.xlsx` and `Tracker.xlsx`.
+- **Trains You** with an in-app **AI Trainer & Coach** (Tasks 33 & 34): visual infographics, worked examples, downloadable DOCX syllabi, code/document reviewer, adaptive mastery path, hands-on labs, Socratic tutor, 5 interviewer persona modes, written-answer rubric grader, SM-2 flashcards, weakness heatmap, daily coach briefing, and 12-week curriculum.
+
+---
+
+## 2. Feature Matrix
+
+| Area | Capabilities |
 |---|---|
-| Multi-portal search | LinkedIn, Naukri, JobsAhead, Monster/Foundit, Indeed, TimesJobs, Shine, Hirist, Instahyre, CutShort, Wellfound, Google Jobs |
-| Freelance platforms | Upwork, Freelancer.com, Toptal (bid proposal generation) |
-| Multi-profile search | GenAI Architect, Data Analytics Manager, Delivery Manager, Cloud Architect, Freelance Consultant |
-| Geography rules | India priority; international = remote only |
-| Date filtering | Last 24 hours / 3 days / 7 days |
-| HTML sanitization | BeautifulSoup cleans raw scraped HTML |
-
-### Application Automation
-| Feature | Description |
-|---|---|
-| Resume tailoring | JD-scoped JSON transformer with fabrication guard |
-| Cover letter generation | Per-role, company-specific, with JD hook |
-| Email drafting | Outlook draft or SMTP send; never auto-sends |
-| One-click Outlook draft | `win32com.client` opens composed email for review |
-| Gmail API send | For cloud/headless execution |
-| Human confirmation | Final approval gate before any email is sent |
-
-### Tracking & Reporting
-| Feature | Description |
-|---|---|
-| SQLite DB | Source of truth for dashboard |
-| Excel Master Tracker | `Job_Master_Tracker.xlsx` with Summary, Active, Archive, History sheets |
-| Status history | Append-only log (never overwrite) |
-| Follow-up reminders | 3/7/14 days post-application |
-| Daily AI briefing | "Today's priority" + insights |
-| Source traceability | Job URL + email source URL per record |
-
-### Interview Prep
-| Feature | Description |
-|---|---|
-| Mock interview chat | Multi-turn, adaptive follow-ups, scored per answer |
-| STAR story bank | Extracted from resume, vectorized, reusable |
-| Per-JD study packs | Generated for each skill gap |
-| Flashcards | SM-2 spaced repetition |
-| Weakness heatmap | Per-topic scores over 30 days |
-| 12-week curriculum | Auto-generated upskilling roadmap |
-
-### Advanced
-| Feature | Description |
-|---|---|
-| Critic agent | Scores every artifact; max 2 revise loops |
-| Company recon | Public brief per company + hiring manager |
-| ATS simulator | Keyword coverage score + A/B variant testing |
-| Salary intelligence | P25/P50/P75 benchmarks + negotiation prep |
-| Feedback loop | Weekly pattern analysis from responses |
+| **Search & Discovery** | Remotive, RemoteOK, Arbeitnow, Jobicy, Indeed RSS, WeWorkRemotely RSS, Himalayas, HN Hiring, Greenhouse career boards (`databricks`, `gitlab`), Freelancer.com API, plus optional SerpAPI / Google CSE |
+| **Filtering** | Hard role filter (rejects Sales/Marketing/HR/Finance/Legal), India priority + global Remote-only rule, recency fallback (`1d → 3d → 7d`), batch + DB deduplication |
+| **JD Processing** | BeautifulSoup HTML sanitization (`<style>/<script>` stripped, `<li>` → `- `, block tags → newlines), structured extraction, email provenance fields |
+| **Resume Tailoring** | JD-scoped JSON transformer, Facts Ledger `validate_claims_against_ledger`, `fabrication_guard: PASS`, `Resume_Diff_*.json`, 4 profile archetypes, Windows `MAX_PATH`-safe slugs |
+| **Outreach** | Company-hook cover letter, email draft, one-click **Draft in Outlook** (`CoInitialize` + `Display()` only), gated `Send SMTP` (connected Gmail → Outlook App Password → `.env` SMTP → Live Local Outlook Desktop fallback) |
+| **Contact Discovery** | JD scan → company `/careers` & `/contact` → Google CSE → bounded WHOIS; one-click **Find HR Email** button + **Search Google** X-Ray link; zero email guessing |
+| **Tracking & Exports** | SQLite source of truth, immutable `change_log`, `Job_Master_Tracker.xlsx` (`Summary`, `Active_Applications`, `Archive`, `History_Log` with second-precision dedupe) + 6-sheet `Tracker.xlsx` |
+| **Interview Prep** | Per-JD questionnaire DOCX, adaptive mock interview simulator (4 rounds, voice/WPM/filler metrics), STAR story bank with A/B/C variants, study packs (HTTP 200 URL checks), SM-2 flashcards, company playbooks, weakness heatmap, daily briefing, 12-week roadmap |
+| **AI Trainer (Tasks 33–34)** | Teacher Mode for any topic (with **Visual Flow Infographic**, comparison table, worked code/numeric examples, pitfalls, Q&A, official diagram links, **Listen** TTS), `TrainingSyllabus_*.docx` + `PracticePack_*.docx`, multi-format upload reviewer (`.py/.sql/.ipynb/.txt/.docx/.pdf/.csv/.json`), Adaptive Mastery Path, Hands-On Lab Sandbox, Socratic Tutor, 5 Interviewer Persona Modes, AI-Graded Written Answers, Optimum Usage Guide |
+| **UI Theme & UX** | **Jobie** deep royal indigo-purple sidebar (`#40189D` gradient, custom SVG logo, sticky collapsible `w-[252px] ↔ w-[78px]`, floating toggle pill, curved white active pill), vibrant 4-card KPI strip (`#4E36E2`, `#45A5FF`, `#1AC973`, `#95D614`), clean `#F5F6FB` canvas, Hero search + Featured Jobs + Filter sidebar + Sort dropdown, internally scrollable Kanban columns, non-blank empty states, mobile bottom nav |
+| **Accounts (Task 32)** | Zero-Cloud-Console Gmail App Password login (Fernet-encrypted at rest), optional Google OAuth2 + Token JSON import, Local Outlook live MAPI session detection & Test Draft (no password stored), Dashboard header connection badges |
+| **Deployment** | Consolidated under `deploy/`: `deploy.sh`, `deploy_gcp.py`, `setup_gcp_cloud_deploy.ps1`, `cloudbuild.yaml`, `clouddeploy.yaml`, `cloudrun-backend.yaml`, `skaffold.yaml` |
 
 ---
 
-## 🏗️ Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    Scheduler (Cloud/Cron)                    │
-│                    Daily 7:00 AM IST                         │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-┌─────────────────────────▼───────────────────────────────────┐
-│                   Orchestrator (LangGraph)                   │
-├─────────────────────────────────────────────────────────────┤
-│  Scout → JD-Analyst → Tailor → Outreach → Interviewer       │
-│                              ↓                               │
-│                         Critic Agent                         │
-│                    (PASS / REVISE loop)                      │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-        ┌─────────────────┼─────────────────┐
-        ▼                 ▼                 ▼
-┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-│  SQLite DB   │  │  Excel Log   │  │  Artifacts   │
-│  (jobs.db)   │  │ (Tracker)    │  │  (Folders)   │
-└──────┬───────┘  └──────────────┘  └──────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│                     Dashboard (React)                         │
-│  Home │ Jobs │ Tracker │ Practice │ Freelance │ Settings     │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│                   Email Layer                                 │
-│  Outlook (win32com)  │  Gmail API  │  SMTP                    │
-└──────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 📦 Prerequisites
-
-| Requirement | Minimum Version | Notes |
-|---|---|---|
-| Python | 3.10+ | Use `pyenv` or system Python |
-| Node.js | 18+ | For React dashboard |
-| Git | 2.x | Clone repo |
-| GCP Account | — | For Cloud Run, Scheduler, Gmail API |
-| Microsoft Outlook | Desktop app | For `win32com` draft creation (Windows only) |
-| Gmail Account | — | For Gmail API send (optional) |
-| Windows / Linux | — | Outlook requires Windows; Gmail API works anywhere |
-
----
-
-## 🚀 Installation
-
-### Step 1: Clone the Repository
-```bash
-git clone https://github.com/your-org/ai-job-agent.git
-cd ai-job-agent
-```
-
-### Step 2: Create Python Virtual Environment
-```bash
-python -m venv venv
-
-# Windows
-venv\Scripts\activate
-
-# Linux/Mac
-source venv/bin/activate
-```
-
-### Step 3: Install Dependencies
-```bash
-pip install -r requirements.txt
-```
-
-`requirements.txt` includes:
-```
-fastapi
-uvicorn
-sqlalchemy
-openpyxl
-python-docx
-beautifulsoup4
-requests
-selenium
-playwright
-win32com-client ; sys_platform == "win32"
-pywin32 ; sys_platform == "win32"
-google-api-python-client
-google-auth-httplib2
-google-auth-oauthlib
-langgraph
-crewai
-python-dotenv
-pandas
-```
-
-### Step 4: Install Frontend Dependencies
-```bash
-cd frontend
-npm install
-cd ..
-```
-
-### Step 5: Set Up Environment Variables
-```bash
-cp .env.example .env
-```
-
-Edit `.env`:
-```env
-# App
-APP_ENV=development
-DAILY_APPLICATION_LIMIT=20
-MATCH_SCORE_THRESHOLD=75
-AUTO_SEND=false
-
-# Database
-DB_PATH=./data/jobs.db
-EXCEL_TRACKER_PATH=./data/Job_Master_Tracker.xlsx
-
-# GCP
-GCP_PROJECT_ID=your-project-id
-GCP_REGION=asia-south1
-
-# Gmail API
-GMAIL_CREDENTIALS_FILE=./credentials.json
-GMAIL_TOKEN_FILE=./backend/secrets/gmail_token.json
-
-# Public contact-search fallback (Google Custom Search)
-SEARCH_PROVIDER=google_cse
-SEARCH_API_KEY=
-GOOGLE_CSE_CX=
-
-# Job Portal Credentials (optional, for authenticated scraping)
-LINKEDIN_EMAIL=
-LINKEDIN_PASSWORD=
-NAUKRI_EMAIL=
-NAUKRI_PASSWORD=
-```
-
-### Step 6: Initialize Database
-```bash
-python scripts/init_db.py
-```
-
-This creates `data/jobs.db` with tables: `jobs`, `runs`, `events`, `search_log`, `interview_sessions`, `story_bank`, `study_packs`, `flashcards`, `topic_scores`, `company_briefs`, `salary_benchmarks`, `curriculum_roadmap`.
-
-### Step 7: Upload Your Resume
-Place your resume at `data/resume/base_resume.docx`. The agent will use this as the template for tailoring.
-
-### Step 8: Run Locally
-```bash
-# Backend
-uvicorn app.main:app --reload --port 8000
-
-# Frontend (separate terminal)
-cd frontend
-npm run dev
-```
-
-Access dashboard at `http://localhost:3000`.
-
----
-
-## ⚙️ Configuration
-
-### User Profile (`config/user_profile.yaml`)
-```yaml
-candidate:
-  name: "Shashank Abhishek"
-  email: "your.email@example.com"
-  phone: "+91-XXXXXXXXXX"
-  seniority: "Technical Manager / Delivery Manager"
-  years_experience: 12
-  current_role: "Leading 2 active GenAI projects"
-
-core_expertise:
-  - Generative AI Solutions
-  - AI Solution Architecture
-  - Prompt Engineering
-  - Microsoft Azure (Azure OpenAI)
-  - Google Cloud Platform
-  - Databricks
-  - SAS
-  - SQL
-  - Power BI
-  - Alteryx
-  - MLOps
-  - Data Engineering
-
-target_roles:
-  - GenAI Solution Architect
-  - AI Delivery Manager
-  - AI Program Manager
-  - AI Transformation Lead
-  - Data & AI Manager
-  - Data Analytics Manager
-  - Cloud AI Architect
-  - Azure AI Architect
-  - GCP AI Architect
-  - Databricks Consultant
-  - Head of AI
-  - Principal Consultant
-  - Freelance AI/Data Consultant
-
-locations:
-  priority: "India"
-  cities:
-    - Bangalore
-    - Hyderabad
-    - Pune
-    - Noida
-    - Gurgaon
-    - Mumbai
-    - Chennai
-  international_rule: "remote_only"
-
-employment_types:
-  - Full Time
-  - Hybrid
-  - Remote
-  - Freelance
-
-daily_limits:
-  max_applications: 20
-  max_freelance_bids: 10
-
-email_templates:
-  signature: |
-    Regards,
-    Shashank Abhishek
-    Technical Manager | GenAI Solution Architect
-    LinkedIn: linkedin.com/in/shashank-abhishek
-```
-
-### Settings UI
-All the above can also be edited via **Dashboard → Settings**. Changes are validated and saved to `user_config.json`, which the agent reads on every run.
-
----
-
-## ☁️ GCP Setup
-
-### Step 1: Prepare GCP access
-Install the Google Cloud CLI and Git for Windows, sign in, select a project, and
-confirm that billing is enabled. The deploying identity needs permission to
-enable APIs, create resources and service accounts, and update IAM policies
-(Project Owner is the simplest bootstrap role; use least-privilege roles for
-production):
-
-```powershell
-gcloud auth login
-gcloud config set project YOUR_PROJECT_ID
-gcloud auth list
-```
-
-Set `GCP_PROJECT_ID` in the root or `backend/.env`, or use the active project
-from `gcloud config`. The deploy script reads `.env` values without executing
-the file; `backend/.env` takes precedence over the root `.env`, and process
-environment variables take precedence over both. Keep these files private.
-Replace the sample `API_KEY=change-me` with a unique random key before running
-the script; deployment refuses the sample placeholder.
-
-### Step 2: Check and deploy
-Run these commands from the repository root in PowerShell. Deployment is a Bash
-script, not an npm script; `package.json` is under `frontend/`.
-
-```powershell
-& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh --check
-& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh
-```
-
-You can pass a project ID directly with
-`& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh YOUR_PROJECT_ID`. `--check`
-validates the local setup, active gcloud account, and project access without
-changing GCP resources.
-
-The script enables required APIs, creates Artifact Registry and service
-accounts when needed, grants the Cloud Build service account permission to
-publish images, publishes backend secrets to Secret Manager, builds the backend
-image, deploys a one-shot Cloud Run Job, registers Cloud Deploy resources, and
-creates the daily Cloud Scheduler job paused. Secrets are read from `.env` or
-process environment and are never printed. New schedulers stay paused until
-explicitly approved in the Dashboard; redeploying preserves the existing
-scheduler's pause/enabled state.
-
-Set `MAIL_PROVIDER=gmail` and provide an authorized `GMAIL_TOKEN_FILE` if the
-Cloud Run Job should send through Gmail. Outlook COM is not available in Cloud
-Run. LLM and database credentials are also read from `.env` and stored as
-Secret Manager secrets when configured.
-
-The Cloud Run Job defaults to local SQLite, whose storage is ephemeral between
-Cloud Run executions. Configure a durable database before relying on scheduled
-runs for persistent job/application history.
-
-### Full application deployment with Python
-
-The root `deploy_gcp.py` script deploys the frontend and backend as public Cloud
-Run services, builds and pushes both images to Artifact Registry, deploys the
-scheduled Cloud Run Job, configures Cloud Scheduler, and registers the Cloud
-Deploy pipeline. Run it from the repository root:
-
-```powershell
-python .\deploy_gcp.py --check
-python .\deploy_gcp.py
-```
-
-Set a unique `API_KEY` in `.env` before the preflight. If you choose
-`--generate-api-key`, the script writes a new key to the ignored `.env` file(s)
-and continues with deployment; it never prints the key. A SQLite
-`DATABASE_URL` blocks deployment unless `--allow-ephemeral-sqlite` is supplied
-for a disposable demo. Cloud Run services are publicly reachable, while API
-routes require the API key. A new Scheduler job is created with a non-triggering
-schedule, then paused and updated to the configured schedule; it remains paused
-until Dashboard approval.
-
-### Step 3: Configure Dashboard Cloud access
-The backend serving the Dashboard needs Application Default Credentials with
-Cloud Scheduler job-editor permissions. The Bash script grants that role to
-the active `gcloud` identity; the Python deployer grants it to the Cloud Run
-runtime service account. Set `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`,
-`GCP_REGION`, `GCP_RUN_JOB_NAME`, and `GCP_SCHEDULER_JOB_NAME` to the deployed
-values in the `.env` used by the Dashboard backend. The Scheduler's OAuth
-service account also needs `roles/run.invoker` on the Cloud Run Job; the script
-binds it during deployment.
-
-The `deploy.sh` script:
-1. Enables all required APIs
-2. Builds the Docker image via Cloud Build
-3. Pushes to Artifact Registry
-4. Deploys/updates the Cloud Run Job
-5. Registers the Cloud Deploy pipeline
-6. Creates or updates Cloud Scheduler and prints the exact creation command
-
----
-
-## 📧 Email Integration (Gmail API)
-
-### Step 1: Create OAuth Credentials
-1. Go to [GCP Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials)
-2. Click **Create Credentials → OAuth Client ID**
-3. Application type: **Desktop app**
-4. Download `credentials.json` to project root
-
-### Step 2: First-Time Authorization
-```bash
-python scripts/authorize_gmail.py
-```
-
-This opens a browser and requests only the Gmail `gmail.compose` scope. The
-token is saved to `backend/secrets/gmail_token.json`; it is ignored by Git.
-For Cloud Run, set `GMAIL_TOKEN_FILE` to upload the token to Secret Manager
-during deployment. Inbox/reply synchronization is not available with the
-compose-only token.
-
-### Step 4: Email Send Logic
-The agent uses `google-api-python-client`:
-
-```python
-from googleapiclient.discovery import build
-from google.oauth2.credentials import Credentials
-
-creds = Credentials.from_authorized_user_file('token.json')
-service = build('gmail', 'v1', credentials=creds)
-
-message = create_message(
-    to=recruiter_email,
-    subject=f"Application for {role} - Shashank Abhishek",
-    body=html_body,
-    attachments=[resume_path, cover_path],
-)
-service.users().messages().send(userId="me", body=message).execute()
-```
-
-### Guardrails
-- **Recipient must be extracted from JD or public career page.** No guessing.
-- **Daily cap enforced** (default 20).
-- **Confirmation gate:** User must approve in dashboard before send.
-- **Bounce suppression:** Failed addresses added to suppression list.
-
----
-
-## 📨 Outlook Integration
-
-Outlook integration uses `win32com.client` and works only on Windows.
-
-### Prerequisites
-- Microsoft Outlook desktop app installed and configured with your email
-- Outlook must be running when the agent triggers
-
-### One-Click Draft Flow
-1. User clicks **"Draft in Outlook"** on a job card
-2. Backend calls `open_outlook_draft(job_id)`
-3. Function:
-   - Validates recipient, resume, cover letter exist
-   - Creates `MailItem`
-   - Sets `.To`, `.Subject`, `.HTMLBody`
-   - Attaches resume + cover letter
-   - Calls `.Display()` (pops up Outlook window)
-   - **Never calls `.Send()`**
-4. User reviews in Outlook and clicks Send manually
-5. Dashboard status updates to `Draft_Popup_Opened`
-
-### Error Handling
-| Error | Cause | Fix |
-|---|---|---|
-| `CoInitialize has not been called` | COM threading | Wrap in `pythoncom.CoInitialize()` / `CoUninitialize()` |
-| `File not found` | Relative path | Use `Path(path).resolve()` |
-| `Server threw an exception` | Outlook closed | Open Outlook and retry |
-| `Programmatic access blocked` | Trust Center | Outlook → Trust Center → Programmatic Access → Never warn |
-
----
-
-## ⏰ Scheduler Automation
-
-### Option A: GCP Cloud Scheduler (Recommended for Cloud)
-`bash deploy.sh` registers the daily job in `PAUSED` state. Review the
-Dashboard's **Daily Automation Finalization** panel, set the time in the
-configured timezone, inspect the latest email draft and its attachments, then
-choose **Approve & Activate Scheduler**. The panel also supports pause/resume.
-The Cloud Run Job starts `app.cli` once and exits; it does not run an idle
-background scheduler.
-
-### Option B: Windows Task Scheduler (Local)
-1. Open Task Scheduler → Create Basic Task
-2. Trigger: Daily at 7:00 AM
-3. Action: Start a program → `python.exe`
-4. Arguments: `C:\path\to\app\run_daily.py`
-5. Start in: `C:\path\to\app`
-
-### Option C: Cron (Linux/Mac)
-```
-0 7 * * * cd /path/to/app && /path/to/venv/bin/python run_daily.py >> logs/cron.log 2>&1
-```
-
-### User Finalization Gate
-Before the first automated run, the dashboard shows:
-- Human-readable cron expression ("Every day at 7:00 AM IST")
-- Editable time picker
-- Sample email preview (recipient, subject, body, attachments)
-- **"Approve & Activate Scheduler"** button
-
-Until confirmed, the Cloud Scheduler job stays `PAUSED`. The panel requires a
-Gmail compose token and an application email draft to be available for review.
-
----
-
-## 🖥️ Dashboard & UI
-
-### Design System
-| Token | Value |
-|---|---|
-| Primary | `#6C5CE7` (Purple) |
-| Primary hover | `#5A4BCC` |
-| Background | `#F3F0FF` |
-| Card background | `#FFFFFF` |
-| Text main | `#2D3436` |
-| Text muted | `#636E72` |
-| Accent cyan | `#00CEC9` (remote/info) |
-| Accent orange | `#FF7675` (warning) |
-| Accent yellow | `#FDCB6E` (draft) |
-| Accent green | `#55EFC4` (applied/success) |
-| Border radius | `16px` (cards), `50px` (pill buttons) |
-| Shadow | `0 8px 16px rgba(108, 92, 231, 0.1)` |
-
-### Pages
-| Page | Content |
-|---|---|
-| **Home** | Daily briefing, top matches, stats widgets |
-| **Jobs** | All discovered jobs, filterable by source/status/score |
-| **Tracker** | Kanban board (Discovered → Draft → Sent → Interview) |
-| **Practice** | Mock interview, flashcards, study packs, story bank |
-| **Freelance** | Bid proposals, project briefs |
-| **Settings** | Profile, locations, sources, email templates, schedule |
-
-### Empty States
-Every section shows **why** it's empty:
-- "0 jobs found — search log: LinkedIn (12), Naukri (0 — API blocked), JobsAhead (8)"
-- "0 applied — top score 62 < 75 threshold"
-- "No drafts ready — agent is searching"
-
-### Status Pills
-| Status | Color | Meaning |
-|---|---|---|
-| `Discovered` | Grey | Found but not scored |
-| `Shortlisted` | Purple | Score ≥ 75, ready to apply |
-| `Draft_Ready_In_Outlook` | Yellow | Outlook draft created |
-| `Draft_Popup_Opened` | Yellow | Outlook window opened for review |
-| `Applied` | Green | Email sent |
-| `Needs_Manual_Email` | Orange | Email not found |
-| `Rejected_Poor_Fit` | Red | Role mismatch |
-| `Interview` | Blue | Interview scheduled |
-| `Offer` | Gold | Offer received |
-
----
-
-## 🔍 Job Search Sources
-
-### Full Source List
-| Category | Sources |
-|---|---|
-| **Indian Job Boards** | Naukri, JobsAhead, Monster/Foundit, TimesJobs, Shine, Hirist, Instahyre, CutShort, iimjobs |
-| **Global/Remote** | LinkedIn Jobs, Indeed, Glassdoor, Wellfound (AngelList), RemoteOK, WeWorkRemotely |
-| **Freelance** | Upwork, Freelancer.com, Toptal, Truelancer |
-| **Aggregators** | Google Jobs, Indeed RSS |
-| **Company Career Pages** | Top 50 target companies (MAANG, Big 4, Indian IT) |
-
-### Keyword Matrix
-The agent loops through profile × keyword × source combinations:
-
-**Profiles:** GenAI Architect, Data Analytics Manager, Delivery Manager, Cloud Architect, Freelance Consultant
-
-**Keywords per profile:**
-- GenAI: `"Generative AI"`, `"GenAI Solution Architect"`, `"Azure OpenAI"`, `"LLM"`, `"Prompt Engineer"`, `"RAG"`
-- Data Analytics: `"Data Analytics Manager"`, `"BI Manager"`, `"Power BI"`, `"SQL"`, `"Alteryx"`, `"Tableau"`
-- Delivery: `"Delivery Manager"`, `"Program Manager"`, `"AI Delivery"`
-- Cloud: `"GCP Architect"`, `"Azure AI Architect"`, `"Databricks"`
-- Freelance: `"freelance AI consultant"`, `"GenAI project"`
-
-### Geography Rules
-- **Primary:** India (Bangalore, Hyderabad, Pune, Noida, Gurgaon, Mumbai, Chennai)
-- **Secondary:** Global **remote only** — agent ignores on-site US/UK/EU roles
-- **Regex filter:** `location.match(/remote|anywhere|work from home/i)` for international
-
-### Search Audit
-Every search writes a row to `search_log`:
-```
-run_id | source | keyword | results_count | url | ts
-```
-
-Dashboard shows source health:
-```
-LinkedIn Jobs      ✅ 12 results
-Naukri             ⚠️  0 results — likely blocked/rate-limited
-JobsAhead          ✅  8 results
-Monster/Foundit    ❌ 0 — selector changed, parser broken
-```
-
----
-
-## 📝 Resume Tailoring & Cover Letter
-
-### Resume Tailoring (JD-Scoped Only)
-
-**Rule:** Never fabricate. Only reorganize, re-highlight, and rephrase existing experience.
-
-**Process:**
-1. Read `base_resume.docx` → structured JSON
-2. Read JD → `required_skills`, `preferred_skills`
-3. For each JD skill:
-   - **Exact evidence** → keep, re-emphasize
-   - **Transferable evidence** → map explicitly (e.g., "GenAI" → "Agentic AI")
-   - **No evidence** → list in `gap_analysis`, do NOT invent
-4. Produce structured diff:
-```json
-{
-  "summary_rewrite": {"before": "...", "after": "..."},
-  "skills_reordered": ["..."],
-  "bullets_reemphasized": [{"original": "...", "rewritten": "...", "jd_keyword": "..."}],
-  "gaps": ["..."],
-  "fabrication_guard": "PASS — every 'after' traces to resume_json source"
-}
-```
-5. Validate `fabrication_guard = PASS`
-6. Render to DOCX: `Resume_{Company}_{Role}_{Date}.docx`
-7. Save diff as `Resume_Diff_{Company}_{Role}.json`
-
-### Per-Profile Templates
-`profile_templates/` folder contains role archetypes:
-- `genai_architect.docx`
-- `delivery_manager.docx`
-- `analytics_manager.docx`
-- `cloud_architect.docx`
-
-Agent picks closest template, then applies JD diff on top.
-
-### Cover Letter Generation
-
-**Structure:**
-1. **Header:** Your name, contact
-2. **Salutation:** "Dear Hiring Team at {Company}," (or recruiter name if known)
-3. **Opening:** Mention specific role + Job ID
-4. **Body P1:** "In my 12+ years of experience leading 2 GenAI projects..."
-5. **Body P2:** Address JD requirements directly
-6. **Body P3:** Company-specific hook (from recon brief)
-7. **Closing:** "I have attached my resume and look forward to discussing..."
-8. **Signature**
-
-**Tone:** Professional, executive, confident. Max 1 page.
-
-**Output:** `CoverLetter_{Company}_{Role}.docx`
-
-### ATS Simulator
-Score (0–100):
-- Keyword coverage: 50% (exact + synonym match, weighted by JD frequency)
-- Format: 20% (no tables/columns/graphics, standard headings)
-- Section presence: 15% (Summary, Skills, Experience, Education)
-- Quantification: 15% (bullets with numbers/%)
-
-**Synonym map:** `GenAI ↔ Generative AI ↔ LLM ↔ GPT`, `Azure OpenAI ↔ AOAI`, etc.
-
----
-
-## 📧 Recruiter Email Discovery
-
-### Multi-Step Pipeline
-
-| Step | Method | Output |
-|---|---|---|
-| 1 | **JD direct scan** — extract a published address from the JD | `email_source = "JD"` |
-| 2 | **Company site** — inspect the homepage, `/careers`, and `/contact` | `email_source = "career_page"` |
-| 3 | **Google Custom Search** — optional X-Ray queries when `SEARCH_PROVIDER=google_cse`, API key, and `GOOGLE_CSE_CX` are configured | `email_source = "web_search"` |
-| 4 | **WHOIS** — bounded public registry lookup in non-test runs | `email_source = "whois"`; confidence is always `LOW` |
-
-### Source Traceability (Mandatory)
-
-Job API records expose the original posting URL/date and the contact source
-captured per application (so a reused contact address cannot overwrite a
-different job's provenance):
-
-| Field | Example |
-|---|---|
-| `job_title` | Data Analytics Manager |
-| `job_portal` | Naukri |
-| `source_job_url` | `https://www.naukri.com/job-listings-...` |
-| `source_job_date` | 2026-12-12 |
-| `recruiter_email` | `hr@company.com` |
-| `email_source` | `career_page` |
-| `source_email_url` | `https://company.com/careers` |
-| `email_confidence` | `HIGH` |
-
-### Rules
-- **No guessing.** No inferred `firstname.lastname@company.com` addresses are used.
-- **Exact source required.** Search results without a source URL are not accepted.
-- **WHOIS contacts are low confidence** and cannot pass the high-confidence AUTO_SEND gate.
-- **If no email found:** status = `Needs_Manual_Email`, store `application_url` for manual apply.
-- **Dashboard displays** source link next to each email for user verification.
-
-### Outlook Draft Creation
-
-When user clicks **"Draft in Outlook"**:
-1. Backend validates recipient + attachments exist
-2. `win32com.client` creates `MailItem`
-3. Sets `.To`, `.Subject`, `.HTMLBody`
-4. Attaches resume + cover letter
-5. Calls `.Display()` — **pops up Outlook window**
-6. **Never calls `.Send()`**
-7. DB status → `Draft_Popup_Opened`
-
-User reviews and clicks Send manually in Outlook.
-
-### Gmail API Send
-
-For cloud/headless execution:
-```python
-service.users().messages().send(userId="me", body=message).execute()
-```
-
-Guardrails:
-- Recipient must be extracted from JD/public page
-- Daily cap enforced
-- User confirms in dashboard before send
-- Bounce suppression list
-
----
-
-## 💼 Freelance Bidding
-
-### Supported Platforms
-- Upwork
-- Freelancer.com
-- Toptal
-- Truelancer
-
-### Process
-1. **Parse project brief** → `parse_freelance_project(jd_text)`
-2. **Extract:** budget, timeline, required skills, client history
-3. **Generate bid proposal:**
-   - Opening: understanding of problem
-   - Approach: how you'd solve it (GenAI/Data expertise)
-   - Timeline: phased delivery
-   - Cost estimate: based on market rates
-   - Portfolio references: from your resume
-4. **Save to `Freelance_Bids` table**
-5. **Dashboard → Freelance tab** shows all bids
-
-### Auto-Submit (Optional)
-If platform APIs/credentials are provided, the agent can auto-submit. Otherwise, drafts are created for manual submission.
-
----
-
-## 🎤 Interview Preparation
-
-### Mock Interview Chat
-- **Stateful session** per job
-- **Round structure:**
-  - Round 1: 3 technical (JD required skills)
-  - Round 2: 2 architecture/system-design
-  - Round 3: 3 behavioral (STAR)
-  - Round 4: 2 gap-drill (skills absent from resume)
-- **Adaptive follow-ups:**
-  - Answer lacks metrics → "What was the measurable impact?"
-  - Answer vague → "Walk me through the architecture decisions"
-  - Strong answer → increase difficulty
-- **Scoring per answer (0–10):** clarity, structure, technical depth, evidence, relevance
-- **Debrief:** top 3 strengths, top 3 gaps, 2 practice questions to redo
-
-### STAR Story Bank
-- **Extract** every resume bullet with a metric → STAR skeleton
-- **User fills gaps** in UI
-- **Embed** each approved story (text-embedding-3)
-- **Match:** new JD question → retrieve top-3 stories by cosine similarity
-- **Story strength score:** metric present, scope clear, ownership explicit, ≤90s spoken
-
-### Per-JD Study Packs
-For each gap skill, generate:
-- **Primer** (300 words): what it is, why it matters
-- **3 patterns** in your context (GenAI, Azure/GCP, Databricks)
-- **5 Q&A** (interview-style, with model answers)
-- **Mini-exercise** (1-hour hands-on task)
-- **3 cited resources** (URLs validated 200 OK)
-
-### Flashcards + SM-2
-- Auto-generate cards from JDs + study packs
-- SM-2 spaced repetition algorithm
-- Daily review queue (15 cards max, ~10 min)
-- Card quality: ≤60 words per side, every card cites source
-
-### Weakness Heatmap
-- Tag every answer by topic
-- Compute per-topic average score over 30 days
-- Heatmap in dashboard (green/yellow/red)
-- Topics < 7.0 → auto-generate 5 new questions + 2 flashcards
-
-### 12-Week Curriculum
-- Aggregate gaps across last 90 days of jobs
-- Rank by frequency × market demand
-- Dependency sort (learn RAG after LLM basics)
-- Build 12-week roadmap: 1 theme + 1 study pack + 1 mini-project + 3 practice questions per week
-- Weekly checkpoint quiz
-- Certification mapping per theme
-
-### Company Interview Playbook
-- Aggregate public interview experiences (Glassdoor, LeetCode Discuss)
-- **Playbook structure:**
-  - Interview rounds (count, order)
-  - Question archetypes
-  - Difficulty signal
-  - Known focus areas
-  - Behavioral style
-- Every claim source-cited with URL + date
-- Unverified claims flagged `⚠ unverified`
-
----
-
-## 🚀 Deployment Script
-
-### `deploy.sh` — One-File GCP Deployment
-
-```powershell
-# From the repository root; the script reads API_KEY from .env.
-& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh --check
-& "C:\Program Files\Git\bin\bash.exe" .\deploy.sh
-```
-
-Do not run `npm run gcp:deploy` from the repository root; there is no root
-`package.json`. Frontend commands belong in `frontend/`, while `deploy.sh` is
-run from the root using Git Bash. The script also works when called from another
-directory because it resolves paths relative to itself.
-
-Use `bash deploy.sh --help` for configuration options. Set `GCP_PROJECT_ID`,
-`GCP_PROJECT_NUMBER`, `GCP_REGION`, `GCP_RUN_JOB_NAME`, and
-`GCP_SCHEDULER_JOB_NAME` in `.env` to keep the local Dashboard backend aligned
-with the deployed resources. The Dashboard backend needs ADC credentials and
-Cloud Scheduler job-editor permissions. Configure a durable database before
-using Cloud Run Jobs for persistent application history; Cloud Run's local
-filesystem is ephemeral.
-
----
-
-## 🔧 Troubleshooting
-
-### Dashboard Shows Nothing
-| Cause | Fix |
-|---|---|
-| DB not written | Check `data/jobs.db` exists; run `python scripts/init_db.py` |
-| Dashboard reads Excel, not DB | Switch dashboard to SQLite (see architecture) |
-| Tool failures swallowed | Add try/catch logging; check `logs/run_*.log` |
-
-### Outlook "Internal Server Error"
-| Cause | Fix |
-|---|---|
-| `CoInitialize` missing | Add `pythoncom.CoInitialize()` / `CoUninitialize()` |
-| Relative paths | Use `Path(path).resolve()` |
-| Outlook closed | Open Outlook and retry |
-| Programmatic access blocked | Outlook → Trust Center → Programmatic Access → Never warn |
-
-### Email Not Found
-| Cause | Fix |
-|---|---|
-| No email in JD | Check `email_source`; status = `Needs_Manual_Email` |
-| Career page blocked | Use public web search fallback |
-| Email unverified | Don't guess; add to manual review queue |
-
-### Scheduler Not Running
-| Cause | Fix |
-|---|---|
-| Cloud Run Job not deployed | Run `./deploy.sh` |
-| Scheduler paused | `gcloud scheduler jobs resume JOB_NAME --location=REGION` |
-| Service account missing `run.invoker` | Grant role (see GCP Setup) |
-| Timezone mismatch | Check `--timezone` flag |
-
-### Search Returns 0 Results
-| Cause | Fix |
-|---|---|
-| Source blocked | Check `search_log` for per-source counts |
-| Selectors changed | Update scraper selectors |
-| No matching keywords | Widen keyword matrix in Settings |
-| Location filter too strict | Check `international_rule: remote_only` |
-
----
-
-## 📁 Project Structure
-
-```
-ai-job-agent/
-├── app/
-│   ├── main.py                  # FastAPI entry point
-│   ├── config.py                # Settings loader
-│   ├── database.py              # SQLite connection
-│   ├── models.py                # SQLAlchemy models
-│   ├── agents/
-│   │   ├── orchestrator.py      # LangGraph orchestrator
-│   │   ├── scout.py             # Job search agent
-│   │   ├── jd_analyst.py        # JD parser + scorer
-│   │   ├── tailor.py            # Resume tailor
-│   │   ├── outreach.py          # Cover letter + email
-│   │   ├── interviewer.py       # Mock interview
-│   │   └── critic.py            # Quality gate
-│   ├── tools/
-│   │   ├── web_search.py        # Multi-source search
-│   │   ├── email_extractor.py   # Recruiter email discovery
-│   │   ├── outlook.py           # win32com integration
-│   │   ├── gmail.py             # Gmail API
-│   │   ├── excel_sync.py        # Excel export
-│   │   └── html_cleaner.py      # BeautifulSoup sanitization
-│   ├── routes/
-│   │   ├── jobs.py              # Job CRUD
-│   │   ├── applications.py      # Application flow
-│   │   ├── interviews.py        # Mock interview sessions
-│   │   ├── settings.py          # User config
-│   │   └── health.py            # Health checks
-│   └── utils/
-│       ├── logger.py
-│       └── validators.py
-├── frontend/
+## 3. Architecture & Repository Layout
+
+```text
+Insta-Hire/
+├── backend/                     # FastAPI + SQLAlchemy 2 + Alembic + Pipeline + Tests
+│   ├── alembic/                 # Migrations 0001 → 0011_task34_teacher_advanced
+│   ├── app/
+│   │   ├── main.py              # App factory, CORS, exception handlers, /api/v1 routers
+│   │   ├── config.py            # Typed pydantic-settings (.env & backend/.env)
+│   │   ├── db.py                # SQLite WAL + foreign_keys=ON + 30s busy_timeout
+│   │   ├── models/              # ORM entities & enums
+│   │   ├── repositories/        # Audit/change_log hooks & settings repo
+│   │   ├── schemas/             # Pydantic request/response schemas
+│   │   ├── api/                 # auth, jobs, applications, emails, email_accounts,
+│   │   │                        # resumes, runs, settings, stats, insights, learning,
+│   │   │                        # freelance, trainer, trainer_advanced, automation, deploy
+│   │   ├── services/            # tailoring, scoring, contact_discovery, llm_client,
+│   │   │                        # token_crypto, trainer_service, trainer_advanced_service,
+│   │   │                        # learning_engine_service, interview_sim_service,
+│   │   │                        # story_bank_service, freelance, user_config, gcs_state
+│   │   ├── agent/               # orchestrator, phases 0-10, tools (mail, fetch, search,
+│   │   │                        # docs, excel), prompts, guards, critic_agent
+│   │   └── utils/               # paths (resolve_under_base), hashing, logging, time_ist
+│   ├── data/                    # Local SQLite DB (jobpilot.db), Applications/, Training/, logs/
+│   ├── secrets/                 # Optional local gmail_credentials.json / gmail_token.json
+│   ├── tests/                   # 67+ pytest tests covering pipeline, auth, Task 32/33/34
+│   ├── Dockerfile
+│   ├── alembic.ini
+│   └── pyproject.toml
+├── frontend/                    # React 18 + Vite 6 + TypeScript + Tailwind CSS + Vitest
 │   ├── src/
-│   │   ├── components/
-│   │   ├── pages/
-│   │   ├── hooks/
-│   │   └── styles/
-│   ├── package.json
-│   └── tailwind.config.js
-├── data/
-│   ├── jobs.db                  # SQLite
-│   ├── Job_Master_Tracker.xlsx  # Excel tracker
-│   ├── resume/
-│   │   └── base_resume.docx
-│   └── applications/            # Per-job artifact folders
-├── config/
-│   ├── user_profile.yaml
-│   └── profile_templates/
-├── scripts/
-│   ├── init_db.py
-│   ├── gmail_auth.py
-│   ├── test_gmail_send.py
-│   ├── run_daily.py
-│   └── sync_excel.py
-├── deploy.sh                    # One-file GCP deploy
-├── Dockerfile
-├── requirements.txt
-├── .env.example
-├── clouddeploy.yaml
+│   │   ├── api/client.ts        # Typed API client & protected file downloader
+│   │   ├── components/          # Layout (sticky collapsible Jobie sidebar), JobCard,
+│   │   │                        # EmailAccountTab, TrainerAdvancedPanel, EmptyState,
+│   │   │                        # MatchRing, StatusBadge, WelcomeSplash, DataTable, etc.
+│   │   ├── pages/               # Dashboard, Jobs, Applications, ApplicationDetail,
+│   │   │                        # ApprovalQueue, Replies, Resumes, RunHistory,
+│   │   │                        # InterviewCoach, StoryBank, LearningHub, FreelanceBids,
+│   │   │                        # Trainer, Settings
+│   │   ├── hooks/useToast.tsx
+│   │   ├── types/api.ts
+│   │   └── routes.tsx
+│   ├── e2e/smoke.spec.ts
+│   ├── vite.config.ts           # Dynamic /api proxy reading backend/.env API_KEY
+│   ├── tailwind.config.ts       # Jobie theme tokens
+│   ├── Dockerfile
+│   └── package.json
+├── deploy/                      # All cloud deployment scripts & manifests
+│   ├── deploy.sh
+│   ├── deploy_gcp.py
+│   ├── setup_gcp_cloud_deploy.ps1
+│   ├── cloudbuild.yaml
+│   ├── clouddeploy.yaml
+│   ├── cloudrun-backend.yaml
+│   └── skaffold.yaml
+├── docs/                        # ARCHITECTURE.md, DECISIONS.md, PROMPTS.md, RUNBOOK.md,
+│                                # JobPilot_Master_Prompt.md
+├── scripts/                     # authorize_gmail.py, backup_db.sh, export_excel.py,
+│                                # open_dashboard.py, run_agent.py, seed_demo.py
+├── .env / .env.example
+├── docker-compose.yml
+├── Makefile
+├── CHANGELOG.md
 └── README.md
 ```
 
 ---
 
-## 📄 License
+## 4. Prerequisites
 
-This project is licensed under the MIT License. See `LICENSE` for details.
-
----
-
-## 🙏 Acknowledgments
-
-- Built with [LangGraph](https://github.com/langchain-ai/langgraph), [FastAPI](https://fastapi.tiangolo.com/), and [React](https://react.dev/)
-- Powered by [Gemini 2.5 Pro](https://deepmind.google/technologies/gemini/) (primary LLM)
-- Design inspired by the [Jobspot UI Kit](https://www.figma.com/community/) purple theme
+- **Python** `3.11+` (`backend/.venv`)
+- **Node.js** `18+` (for `frontend/`)
+- **Microsoft Outlook Desktop** (Windows, optional — required for `win32com` local drafts & live session detection)
+- **LLM API Key** (optional — `GEMINI_API_KEY` or `OPENROUTER_API_KEY`; deterministic offline fallbacks work without keys)
+- **Google Cloud CLI (`gcloud`)** (optional — only if deploying to Cloud Run)
 
 ---
 
-**Built for Shashank Abhishek — GenAI Solution Architect & Delivery Manager**
+## 5. Installation & Quick Start
 
-# JobPilot
-
-Autonomous Indian-market job search and application assistant powered by Google Gemini, FastAPI, SQLite, and React.
-
-## Overview
-
-JobPilot assists a single candidate with:
-- Syncing recruiter replies and creating 7-day follow-up drafts (never auto-sent)
-- Discovering fresh Indian-market roles from public sources and job-alert emails
-- Scoring job descriptions (`0–100`) against a resume-backed **Facts Ledger** (zero fabricated claims)
-- Generating ATS-safe tailored DOCX/PDF resumes, cover letters, and one-page Profile Cover Sheets
-- Creating email drafts (`DRAFT_ONLY` by default) or gated sends (`AUTO_SEND` only when all 8 gates `G1–G8` pass)
-- Tracking every change in SQLite (`change_log`) and regenerating the 6-sheet `Tracker.xlsx`
-
-## Tech Stack
-
-- **Frontend:** React 18, Vite, TypeScript, React Router, TanStack Query, Tailwind CSS, TanStack Table, Recharts
-- **Backend:** Python 3.11+, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Alembic
-- **Database:** SQLite (`WAL` mode, `foreign_keys=ON`, `busy_timeout=5000`)
-- **AI:** Google Gemini (`google-genai` SDK) with deterministic offline fallback
-- **Documents & Export:** `python-docx`, ReportLab, `openpyxl`
-- **Containers & CI:** Docker, Docker Compose, GitHub Actions
-
-## Quick Start
-
-1. Copy `.env.example` to `.env` and fill in your local configuration (`API_KEY` is required):
-   ```bash
-   cp .env.example .env
-   ```
-2. Keep `SEND_MODE=DRAFT_ONLY` until you have verified your Facts Ledger, templates, and mailbox setup.
-3. Launch with Docker Compose:
-   ```bash
-   docker compose up --build
-   ```
-   Or follow [docs/RUNBOOK.md](docs/RUNBOOK.md) to run backend and frontend locally.
-
-## Repository Structure
-
-```text
-jobpilot/
-  README.md
-  CHANGELOG.md
-  Makefile
-  docker-compose.yml
-  .env.example
-  .gitignore
-  .gitattributes
-  .editorconfig
-  .pre-commit-config.yaml
-  .github/workflows/ci.yml
-  docs/
-    ARCHITECTURE.md  DECISIONS.md  RUNBOOK.md  PROMPTS.md
-  backend/
-    Dockerfile  pyproject.toml  alembic.ini  alembic/
-    app/
-      main.py  config.py  db.py
-      models/  repositories/  schemas/  api/  services/  utils/
-      agent/   # orchestrator, phases 0-10, prompts, tools, guards
-    tests/
-  frontend/
-    Dockerfile  nginx.conf  package.json  vite.config.ts
-    src/       # 9 pages, reusable components, typed API client, Vitest tests
-    e2e/       # Playwright smoke spec
-  scripts/
-    run_agent.py  export_excel.py  backup_db.sh  seed_demo.py
+### 1. Backend Setup
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+alembic upgrade head
 ```
 
-## Safety Rules
+### 2. Frontend Setup
+```powershell
+cd frontend
+npm install
+```
 
-- **Facts Ledger only:** No fabricated skills, titles, metrics, or dates.
-- **Draft-first default:** `SEND_MODE=DRAFT_ONLY` prevents automatic sending until explicitly enabled and all 8 gates (`G1–G8`) pass; recruiter replies are never auto-sent.
-- **No secrets in git:** `.env`, `secrets/`, `data/`, and `Tracker*.xlsx` are git-ignored and guarded by pre-commit secret scanning.
+### 3. Environment Variables
+Copy `.env.example` to `.env` (and keep `API_KEY` **identical** in root `.env` and `backend/.env`!):
+```powershell
+cp .env.example .env
+cp backend\.env.example backend\.env
+```
+
+### 4. Run Locally (Two Terminals)
+```powershell
+# Terminal 1 — Backend (use --reload so new routes auto-load; port 8000 or 8001)
+cd backend
+.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8001 --reload
+
+# Terminal 2 — Frontend (http://localhost:5173)
+cd frontend
+npm run dev
+```
+
+*(Check `frontend/.env` → `VITE_BACKEND_URL=http://127.0.0.1:8001` matches your backend port.)*
+
+### 5. Docker Compose (Alternative)
+```bash
+docker compose up --build
+```
+
+---
+
+## 6. Configuration & `.env` Precedence
+
+Local `backend/app/config.py` loads **only**:
+1. Root `.env`
+2. `backend/.env` *(overrides root `.env`)*
+3. Process environment variables *(highest precedence)*
+
+> Repo-root `secrets.txt` is **not** auto-loaded in local development (it is only read when `ENV_SECRETS_FILE`, `/app/env/secrets.txt`, or `GCP_ENV_SECRET_NAME` is explicitly set for cloud runs).
+
+**Important keys:**
+
+| Key | Default / Notes |
+|---|---|
+| `API_KEY` | Required. Keep identical in `.env` and `backend/.env` (VS Code's `python.terminal.useEnvFile` injects root `.env`!). |
+| `APP_ENV` | `development` / `production` / `test` |
+| `DATABASE_URL` | `sqlite:///./data/jobpilot.db` |
+| `DATA_DIR` | `./data` |
+| `SEND_MODE` | `DRAFT_ONLY` *(safe default)* or `AUTO_SEND` |
+| `MAX_JOBS_PER_RUN` | `15` (1–100) |
+| `MAX_EMAILS_PER_DAY` | `10` (1–50) |
+| `SCHEDULE_CRON` | `0 7 * * *` (`Asia/Kolkata`) |
+| `LLM_PROVIDER` | `auto` / `gemini` / `openrouter` |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Optional Google Gemini credentials |
+| `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | Optional OpenRouter credentials |
+| `MAIL_PROVIDER` | `outlook` / `gmail` / `imap` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | Optional fallback (Settings → Email & Account or Local Outlook work without these) |
+| `SEARCH_PROVIDER` / `SEARCH_API_KEY` / `GOOGLE_CSE_CX` | Optional `serpapi` or `google_cse` |
+| `TOKEN_ENCRYPTION_KEY` | Optional custom key for Fernet encryption of `email_accounts.token_encrypted` (defaults to SHA-256 of `API_KEY`) |
+
+Owner-editable profile settings (target roles, locations, remote-only flag, daily limit, enabled sources, email/cover templates) are stored in SQLite and edited via **Settings → Profile & Pipeline**, with server-enforced RBAC whitelist (`role`, `permissions`, `user_id` rejected).
+
+---
+
+## 7. GCP Setup (Optional)
+
+All deployment scripts live under `deploy/`:
+
+```powershell
+# Bash deployer (Cloud Run Job + Cloud Deploy + paused Cloud Scheduler)
+& "C:\Program Files\Git\bin\bash.exe" .\deploy\deploy.sh --check
+& "C:\Program Files\Git\bin\bash.exe" .\deploy\deploy.sh
+
+# Full Python deployer (frontend + backend Cloud Run services + Job + Scheduler)
+python .\deploy\deploy_gcp.py --check
+python .\deploy\deploy_gcp.py
+```
+
+Required APIs: `run`, `cloudbuild`, `artifactregistry`, `cloudscheduler`, `clouddeploy`, `gmail`, `secretmanager`. New Cloud Scheduler jobs stay **PAUSED** until explicitly approved in the Dashboard's **Daily Automation Finalization** panel.
+
+---
+
+## 8. Email Account Integration (Task 32)
+
+Open **`Settings → Email & Account`** (`/settings?tab=email`):
+
+### Gmail (No Google Cloud Console Required)
+- Enter your **Gmail address** + 16-character **[Google App Password](https://myaccount.google.com/apppasswords)** and click **Connect Gmail**.
+- Verified live via SMTP TLS (`smtp.gmail.com:587`), **Fernet-encrypted** in SQLite (`email_accounts.token_encrypted`), never stored plaintext.
+- Includes **Open Gmail**, **Test Connection**, **Sync Replies**, and **Disconnect**.
+- Optional **Advanced** section supports **Google Cloud OAuth2** (`openid`, `email`, `profile`, `gmail.compose`, `gmail.readonly`) and **Import Token JSON** (`backend/secrets/gmail_credentials.json`).
+
+### Local Outlook (Windows Desktop — Zero Password)
+- Calls `GET /api/v1/emails/outlook/health` via per-thread `pythoncom.CoInitialize()` / `CoUninitialize()` MAPI inspection.
+- Shows Outlook running state, detected live account (`account_name`, `account_email`), Inbox & Drafts counts.
+- Actions: **Detect Outlook**, **Verify Login**, **Test Draft** (`Display()` only — never sends), **Open Outlook Web**, and **Disconnect**.
+- Passwords are **never** requested or stored.
+
+### Gated `Send SMTP` Priority Order
+When you explicitly confirm inside the **`Send SMTP`** modal (`confirm_send: true`):
+1. Connected encrypted **Gmail** App Password in `email_accounts`
+2. Connected encrypted **Outlook** App Password in `email_accounts`
+3. `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS` in `backend/.env`
+4. **Live Local Outlook Desktop** (`OutlookComProvider`) on Windows when signed in
+
+---
+
+## 9. Scheduler Automation
+
+- Default cron: `0 7 * * *` (`Asia/Kolkata`).
+- Local CLI execution: `python scripts/run_agent.py`.
+- Cloud Scheduler triggers the Cloud Run Job once per day (stays `PAUSED` until approved in Dashboard).
+
+---
+
+## 10. Dashboard & Jobie UI
+
+- **Jobie Palette:** Deep purple gradient sidebar (`#40189D → #2D0E75`), crisp `#F5F6FB` canvas, white `#FFFFFF` cards (`18px` radius), vibrant KPI cards (`#4E36E2`, `#45A5FF`, `#1AC973`, `#95D614`).
+- **Modern Collapsible Sidebar:** Sticky full-height (`sticky top-0 h-screen`), custom SVG **JobPilot** logo mark, grouped sections (`Main`, `Outreach`, `Career Prep`, `System`), **floating edge + header + bottom collapse toggles** (`w-[252px] ↔ w-[78px]`, persisted in `localStorage`), hidden scrollbar track, curved white active pill.
+- **Relocated Action Stack:** Bottom sidebar buttons were removed — **Download Excel** and **Master Excel Log** live in **Applications / Tracker** header; **Set / Update API Key** lives in **Settings → Credential & LLM Status**.
+- **Key Screens:**
+  - **Dashboard:** Hero 3-part search bar, Gmail/Outlook live status badges, 4 Jobie KPI cards, Today's AI Briefing, centered **Featured Jobs** (3-col bookmarkable grid + `View all`), Top Companies strip, Funnel/Score charts, Source Health audit, 4-column footer.
+  - **Jobs:** 3-input search bar (`Enter Job title` | `Enter location` | `Years of experience` + `Search`), left **Filter Sidebar** (Salary LPA, Status, Work Mode, Min Score, Sources, Bookmarked Only with live counts), `All Jobs (N)` + Sort dropdown, 2-col card grid, slide-over JD drawer + FAB quick actions.
+  - **Applications / Tracker:** Internally scrollable Kanban columns (`lg:max-h-[calc(100vh-210px)]`) + Table toggle + Excel exports.
+  - **AI Trainer (`/trainer`):** 6 tabs including Teacher Mode, Syllabus & Downloads, Upload & Review, Mock Interview, **Mastery, Labs & Socratic**, and Optimum Usage Guide.
+- **Empty States:** Every panel renders an explanatory audit trail (never blank).
+
+---
+
+## 11. Job Search Sources & Filters
+
+- **Live Built-in Fetchers (10):** `remotive_public`, `remoteok_data`, `arbeitnow_public`, `jobicy_data`, `indeed_rss`, `weworkremotely_rss`, `himalayas_public`, `hn_hiring_public`, `company_careers` (Greenhouse), `freelance_feeds` (Freelancer.com).
+- **Optional Paid/Keyed Search:** `serpapi`, `google_cse` (fixed to pass `google_cse_cx`).
+- **Filters:** India cities + global Remote-only, negative role title rejection (`Sales`, `Account Executive`, `Marketing`, `HR`, `Recruiter`, `Finance`, `Legal`, `Director of Sales`), recency (`1d → 3d → 7d`), dedupe hash.
+- Every attempt writes a `search_log` row and feeds the Dashboard **Source Health** widget.
+
+---
+
+## 12. Resume Tailoring & Cover Letter
+
+- JD-scoped JSON transformer reorders skills/bullets strictly from the active **Facts Ledger**.
+- `fabrication_guard: PASS` required before rendering DOCX/PDF; saves `Resume_Diff_*.json`.
+- 4 role archetypes (`genai_architect`, `lead_data_scientist`, `delivery_manager`, `analytics_manager`).
+- Path lengths are capped (`folder <= 55`, `Resume_Diff <= 45`, `InterviewPrep <= 45`) to stay safely under Windows' 260-char `MAX_PATH`.
+- Cover letter includes verified company-specific hooks from `company_briefs`.
+
+---
+
+## 13. Recruiter Email Discovery
+
+4-tier provenance-strict pipeline (`backend/app/services/contact_discovery.py`):
+1. Direct JD scan (`jd`, `HIGH`)
+2. Official company `/careers` & `/contact` (`career_page`)
+3. Public search via Google CSE (`web_search`)
+4. Bounded WHOIS domain lookup (`whois`, `LOW` — blocked from `AUTO_SEND`)
+
+No `firstname.lastname@domain` guessing. Every `JobCard` in `Needs_Email_Manual_Entry` includes a one-click **`Find HR Email`** button plus a **`Search Google`** X-Ray link fallback.
+
+---
+
+## 14. Freelance Bidding
+
+`backend/app/services/freelance.py` parses project briefs, generates phased proposals (fixed to call `gemini.generate(...)` cleanly with deterministic fallback), and persists bids in `freelance_bids` (`/freelance`).
+
+---
+
+## 15. Interview Preparation & Learning Layer
+
+- Per-JD `InterviewPrep_*.docx` (technical, architecture, behavioral STAR, gap-drill, questions to ask).
+- Adaptive multi-turn **Mock Interview Simulator** (4 rounds, WPM/filler/pause delivery metrics, debrief DOCX).
+- **STAR Story Bank** with 64-dim cosine matching and epsilon-greedy A/B/C phrasing variants.
+- **Study Packs** with HTTP 200 URL validation, **SM-2 Flashcards** (15/day queue), **Company Playbooks** (`⚠ unverified` flags), **Weakness Heatmap**, **Daily AI Coach Briefing**, and **12-Week Curriculum** (auto-rebalance on `Skipped`).
+
+---
+
+## 16. AI Trainer Module (Tasks 33 & 34)
+
+Navigate to **`/trainer`** (`Career Prep → AI Trainer`):
+
+1. **Teach Me** — Any topic + role + skill level + optional JD. Generates a rich primer, **5-stage Visual Architecture Flow Infographic**, comparison matrix table, worked code/numeric examples (with a built-in deep blueprint for **Tokenization** + LLM JSON enrichment), pitfalls, 6+ graded Q&A, 4-week syllabus, rubric, and official visual diagram links.
+2. **Syllabus & Downloads** — Interactive visual viewer, one-click browser TTS **`Listen`** narration, and downloadable **`TrainingSyllabus_{Topic}.docx`** & **`PracticePack_{Topic}.docx`**.
+3. **Upload & Review** — Drag-drop `.py`, `.sql`, `.ipynb`, `.txt`, `.docx`, `.pdf`, `.csv`, `.json` for **Code Review** or **JD Document Review**; flags `Needs_Manual_Review` on insufficient content; downloads **`CodeReview_{File}_{Date}.docx`**.
+4. **Mock Interview** — Embeds the full adaptive `InterviewCoach`.
+5. **Mastery, Labs & Socratic (Task 34):**
+   - **Adaptive Mastery Path:** `skills_graph` + `learner_state` deterministic planner + 5-Q diagnostic quiz (`+20`/`−5` bounded `0–100`, `≥85` = `Mastered`).
+   - **Hands-On Lab Sandbox:** Runnable SQL/Python labs with starter code, regex/AST auto-grader, and attempt history.
+   - **Socratic Tutor:** Question-first multi-turn probing (summary after 4 user turns).
+   - **Written Answer Grader & 5 Interviewer Modes:** `Strict Technical`, `Friendly Peer`, `Executive Panel`, `Rapid-Fire`, `Case-Study`.
+6. **How to Use Optimally** — Pinned Morning / Shortlist / Tailor & Draft / AI Trainer / Evening / Weekly guide.
+
+---
+
+## 17. Database Schema & Migrations
+
+SQLite (`backend/data/jobpilot.db`, `WAL` mode, `foreign_keys=ON`, `busy_timeout=30000`), managed by Alembic (`0001` → `0011_task34_teacher_advanced`):
+
+- **Core:** `companies`, `jobs`, `job_scores`, `contacts`, `applications`, `documents`, `emails`, `response_log`, `runs`, `run_events`, `run_locks`, `search_log`, `change_log`, `settings`, `candidate_profile`, `resumes`, `facts_ledgers`, `suppression_list`, `freelance_bids`
+- **Intelligence & Quality:** `company_briefs`, `salary_benchmarks`, `ats_reports`, `critiques`, `weekly_insights`, `skill_gaps`
+- **Learning & Practice:** `interview_sessions`, `delivery_metrics`, `story_bank`, `story_variants`, `study_packs`, `flashcards`, `company_playbooks`, `topic_scores`, `daily_briefings`, `curriculum_roadmap`
+- **Accounts (Task 32):** `email_accounts` (Fernet-encrypted `token_encrypted`)
+- **AI Trainer (Tasks 33–34):** `training_content`, `uploaded_practice`, `reviews`, `skills_graph`, `learner_state`, `labs`, `lab_attempts`, `written_answers`, `socratic_sessions`
+
+---
+
+## 18. Excel Tracker
+
+- **`Job_Master_Tracker.xlsx`** (`GET /api/v1/exports/master-tracker.xlsx`): `Summary`, `Active_Applications`, `Archive`, `History_Log` (append-only, second-precision dedupe).
+- **`Tracker.xlsx`** (`GET /api/v1/exports/tracker.xlsx`): 6-sheet operational tracker.
+- File-lock fallback saves timestamped `Job_Master_Tracker_YYYYMMDD_HHMM.xlsx` automatically on `PermissionError`.
+
+---
+
+## 19. API Endpoints Reference
+
+All routes are mounted under **`/api/v1`**:
+
+| Group | Endpoints |
+|---|---|
+| Health & Auth | `GET /health`, `POST /auth/login`, `GET /auth/verify`, `POST /auth/logout` |
+| Runs | `GET /runs`, `POST /runs`, **`GET /runs/latest`**, `GET /runs/{run_id}` |
+| Jobs | `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/create-outlook-draft`, **`POST /jobs/{id}/find-contact`**, `POST /jobs/{id}/send-smtp`, `POST /jobs/{id}/discard-draft` |
+| Applications & Emails | `GET /applications`, `GET/PATCH /applications/{id}`, `POST /applications/{id}/send-draft`, `POST /emails/{id}/send`, `GET /emails/outlook/health`, `GET /emails/outlook/status`, `POST /emails/outlook/sync-sent`, `GET/POST /emails/suppressions`, `GET /files?path=...`, `GET /files/{doc_id}` |
+| Email Accounts (Task 32) | `GET /email-accounts`, `POST /email-accounts/direct-login`, `POST /email-accounts/gmail/oauth/start`, `GET /email-accounts/gmail/oauth/callback`, `POST /email-accounts/gmail/import-token`, `POST /email-accounts/gmail/test`, `POST /email-accounts/gmail/sync-replies`, `POST /email-accounts/gmail/disconnect`, `POST /email-accounts/outlook/detect`, `POST /email-accounts/outlook/test-draft`, `POST /email-accounts/outlook/disconnect` |
+| Stats & Exports | `GET /stats/dashboard`, `GET /stats/search-log`, `GET /exports/tracker.xlsx`, `GET /exports/master-tracker.xlsx`, `POST /exports/sync` |
+| Settings & Resumes | `GET/PUT /settings`, `GET/PUT /settings/profiles/{user_id}`, `GET/POST /resumes` |
+| Learning & Freelance | `/learning/*` (interviews, stories, study packs, flashcards, playbooks, heatmap, briefing, curriculum), `/freelance/*` |
+| AI Trainer (Tasks 33–34) | `GET /training/guide`, `GET /training/syllabus`, `POST /training/teach`, `GET /training/download/{id}/{kind}`, `GET /training/reviews`, `POST /training/upload-review`, `GET /training/reviews/{id}/download`, **`GET /training/advanced/mastery`**, **`POST /training/advanced/mastery/quiz`**, **`GET/POST /training/advanced/labs`**, **`POST /training/advanced/labs/{id}/submit`**, **`GET /training/advanced/modes`**, **`POST /training/advanced/socratic/start`**, **`POST /training/advanced/socratic/{id}/turn`**, **`GET/POST /training/advanced/written-answers`** |
+
+---
+
+## 20. Daily Execution Workflow
+
+`orchestrator.py` coordinates Phases 0–10:
+`Preflight → Sync Replies → Search (search_log) → Score (role filter + rubric) → Contacts (provenance) → Tailor (Facts Ledger + diff) → Cover Letter → Email Draft → Stage 6.5 Interview Prep → Package Artifacts → Excel Sync → Morning Report`
+
+Final run report persisted in `runs` (`counts_json`, `errors_json`, `report_md`) and `backend/data/Applications/Run_Logs/{YYYY-MM-DD}_run_log.md`.
+
+---
+
+## 21. Guardrails & Ethics
+
+- **Facts Ledger only:** Zero fabricated skills, dates, titles, or metrics.
+- **Draft-first default:** `SEND_MODE=DRAFT_ONLY`. No email is sent without explicit user confirmation (enforced across `send-smtp`, `send-draft`, and `emails/{id}/send` with suppression list + daily cap).
+- **No guessed emails:** Only verbatim/verified public addresses with source URLs.
+- **No secret leakage:** `.env`, `secrets/`, `secrets.txt`, `data/`, and `*.db` are git-ignored; OAuth/App Password tokens are Fernet-encrypted; Outlook passwords are never stored.
+- **Fault isolation:** Per-source and per-job errors flag `needs_manual_review = True` without crashing the pipeline.
+
+---
+
+## 22. Verification Checklist
+
+```powershell
+# Backend test suite
+cd backend
+.\.venv\Scripts\python.exe -m pytest
+
+# Apply migrations
+.\.venv\Scripts\alembic.exe upgrade head
+
+# Frontend tests & production build
+cd ..\frontend
+npm test -- --run
+npm run build
+```
+
+Verify live endpoints:
+- `GET http://127.0.0.1:8001/api/v1/health` → `200 OK`
+- `GET http://127.0.0.1:8001/api/v1/emails/outlook/health` → `healthy` (when Outlook Desktop is open)
+- `GET http://localhost:5173/api/v1/jobs?size=3` → `200 OK`
+- `GET http://localhost:5173/api/v1/training/guide` → `200 OK`
+
+---
+
+## 23. Troubleshooting
+
+| Issue | Cause | Fix |
+|---|---|---|
+| `Invalid or missing X-API-Key header` | `.vscode/settings.json` injects root `.env`'s `API_KEY` into VS Code terminals, conflicting with a different `API_KEY` in `backend/.env` | Keep `API_KEY` identical in both `.env` and `backend/.env`; Vite proxy injects it dynamically in dev |
+| `404 Not Found` on new routes (`/training`, `/email-accounts`) | Backend started without `--reload` (stale process) | Restart uvicorn with `--reload` |
+| Port `8000` returns `404` / another app's API | Another project listening on `127.0.0.1:8000` | Stop that process or run JobPilot on `8001` with `VITE_BACKEND_URL=http://127.0.0.1:8001` |
+| `SMTP credentials missing` | `SMTP_PASS` blank and no Gmail App Password saved | Connect Gmail App Password or sign into Local Outlook Desktop (automatic fallback on Windows) |
+| Dummy `careers@acmedata.in` draft in Outlook | Generated by running `test_task26_27_28_rbac_smtp_gcp.py` fixture data | Safe to discard in Outlook; not in `backend/data/jobpilot.db` |
+| `Errno 2` writing long filenames on Windows | Path exceeded 260-char `MAX_PATH` | Fixed by capped slugs in `tailoring.py` and `interview_prep.py` |
+| `UserWarning: <built-in function any>` at startup | Upstream `google-genai==0.8.0` typing bug | Harmless third-party warning |
+
+---
+
+## 24. Deployment Scripts
+
+- [`deploy/deploy.sh`](deploy/deploy.sh) — One-file Bash GCP deployment (Cloud Run Job, Cloud Deploy, paused Cloud Scheduler)
+- [`deploy/deploy_gcp.py`](deploy/deploy_gcp.py) — Full Python GCP deployer (frontend + backend Cloud Run services, Job, Scheduler)
+- [`deploy/setup_gcp_cloud_deploy.ps1`](deploy/setup_gcp_cloud_deploy.ps1) — PowerShell Cloud Deploy bootstrap
+
+---
+
+## 25. Roadmap (Tasks 1–35)
+
+| Range / Task | Deliverable | Status |
+|---|---|---|
+| Tasks 1–10 | Core FastAPI backend, SQLite WAL, Alembic, Facts Ledger, HTML sanitizer, scoring, tailoring, contact discovery, Excel export, React dashboard | ✅ Done |
+| Tasks 11–20 | Critic agent, company recon, ATS simulator, salary intel, weekly insights, interview simulator, STAR story bank, study packs, SM-2 flashcards, 12-week curriculum | ✅ Done |
+| Tasks 21–24 | Jobspot UI overhaul, Outlook COM fix (`CoInitialize` + pre-flight + health), one-click draft, inline manual HR email | ✅ Done |
+| Tasks 25–30 | Universal multi-profile search, freelance bidding, RBAC whitelist, SMTP confirmation/cap/suppression, GCP Cloud Deploy, automation finalization, contact traceability | ✅ Done |
+| Task 31 | Repo reorganization (`backend/`, `frontend/`, `deploy/`, `docs/`, `scripts/`), local `.env` precedence fix, Windows `MAX_PATH` fix, Jobie theme + collapsible sticky sidebar | ✅ Done |
+| Task 32 | Email & Account setup (zero-Cloud-Console Gmail App Password w/ Fernet encryption, optional OAuth, Local Outlook live login, Dashboard badges) | ✅ Done |
+| Task 33 | AI Interview Trainer (`Teach Me` w/ infographics/tables/examples/pitfalls/references, DOCX syllabus/practice downloads, upload code & JD document reviewer, optimum usage guide) | ✅ Done |
+| Task 34 | 10 Advanced Teacher features (Adaptive Mastery Path, Hands-On Lab Sandbox, TTS Voice Narration, SM-2 Flashcards, 12-Week Roadmap, Socratic Tutor, 5 Interviewer Modes, Written Answer Grader, Company Packs, Analytics & Daily Brief) | ✅ Done |
+| Task 35 | Comprehensive, single-source-of-truth `README.md` with mandatory update rule | ✅ Active |
+
+---
+
+## 26. README Maintenance Rule & License
+
+### Mandatory Update Rule
+Whenever a new task, feature, UI screen, database table, API endpoint, env var, or deployment script is added:
+1. Update the **Feature Matrix** (§2) and the relevant detail section.
+2. Add new DB tables (§17), API endpoints (§19), and env vars (§6).
+3. Update the **Roadmap** table (§25) with task ID and status.
+4. Re-run backend/frontend verification commands (§22) and document any notable fixes in §23.
+
+### License
+MIT License. Built for **Shashank Abhishek** — GenAI Solution Architect & Delivery Manager.

@@ -17,7 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _BACKEND_ROOT.parent
-_DEFAULT_SECRETS_FILE = Path("/app/secrets/secrets.txt")
+_DEFAULT_SECRETS_FILE = Path("/app/env/secrets.txt")
 _logger = logging.getLogger(__name__)
 
 
@@ -36,8 +36,6 @@ class Settings(BaseSettings):
         env_file=(
             _REPO_ROOT / ".env",
             _BACKEND_ROOT / ".env",
-            _REPO_ROOT / "secrets.txt",
-            _DEFAULT_SECRETS_FILE,
         ),
         env_file_encoding="utf-8",
         extra="ignore",
@@ -88,6 +86,7 @@ class Settings(BaseSettings):
     gcp_run_job_name: str = "jobpilot-search-agent"
     gcp_scheduler_job_name: str = "jobpilot-search-daily"
     gcp_env_secret_name: str = ""
+    gcs_state_bucket: str = ""
     env_secrets_file: Path = _DEFAULT_SECRETS_FILE
 
     # Behaviour
@@ -96,6 +95,15 @@ class Settings(BaseSettings):
     max_emails_per_day: int = Field(default=10, ge=1, le=50)
     schedule_cron: str = "0 7 * * *"
     data_dir: Path = Path("./data")
+
+    @field_validator("search_provider", mode="before")
+    @classmethod
+    def normalize_search_provider(cls, value: object) -> str:
+        """Treat commented placeholder values (e.g. '# e.g. ...') as blank."""
+        if value is None:
+            return ""
+        text = str(value).strip()
+        return "" if text.startswith("#") else text
 
     @field_validator("llm_provider", mode="before")
     @classmethod
@@ -158,6 +166,14 @@ class Settings(BaseSettings):
         """Directory for generated job application artifacts."""
         return self.data_dir / "Applications"
 
+    @property
+    def effective_gmail_token_file(self) -> Path:
+        """Prefer writable uploaded/GCS token in data_dir over read-only mounted secret if present."""
+        runtime_copy = self.data_dir / "secrets" / "gmail_token.json"
+        if runtime_copy.is_file():
+            return runtime_copy
+        return self.gmail_token_file
+
     def masked_summary(self) -> dict[str, object]:
         """Return settings safe for diagnostics or UI display without secret values."""
         return {
@@ -187,16 +203,19 @@ def _apply_dotenv_text_to_environ(dotenv_text: str) -> None:
     """Populate os.environ from dotenv key=value text without overriding explicit process env."""
     parsed = dotenv_values(stream=io.StringIO(dotenv_text))
     for k, v in parsed.items():
-        if k and v is not None and not os.environ.get(k):
+        if k and v is not None and not v.strip().startswith("#") and not os.environ.get(k):
             os.environ[k] = v
 
 
 def load_gcp_dotenv_secrets() -> None:
-    """Load unified secrets.txt dotenv keys from mounted secret file or GCP Secret Manager API."""
+    """Load dotenv secrets from an explicit ENV_SECRETS_FILE, container mount, or GCP Secret Manager.
+
+    Skipped during normal local development so repo-root secrets.txt never overrides .env / backend/.env.
+    """
+    explicit_file = os.environ.get("ENV_SECRETS_FILE", "").strip()
     candidates = [
-        Path(os.environ["ENV_SECRETS_FILE"]) if os.environ.get("ENV_SECRETS_FILE") else None,
+        Path(explicit_file) if explicit_file else None,
         _DEFAULT_SECRETS_FILE,
-        _REPO_ROOT / "secrets.txt",
     ]
     for path in candidates:
         if path is not None and path.is_file():

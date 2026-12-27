@@ -2,13 +2,13 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$SCRIPT_DIR"
+PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 BACKEND_DIR="$PROJECT_ROOT/backend"
 
 usage() {
   cat <<'EOF'
 Usage:
-  bash deploy.sh [PROJECT_ID] [--check]
+  bash deploy/deploy.sh [PROJECT_ID] [--check]
 
 Deploys the JobPilot backend as a Cloud Run Job, registers Cloud Deploy
 resources, and creates or updates a Cloud Scheduler job.
@@ -198,7 +198,7 @@ while (($#)); do
 done
 
 [[ -d "$BACKEND_DIR" && -f "$BACKEND_DIR/Dockerfile" ]] || \
-  fail "Expected backend/Dockerfile beside deploy.sh; repository layout is incomplete."
+  fail "Expected backend/Dockerfile in repository root ($PROJECT_ROOT); repository layout is incomplete."
 command -v gcloud >/dev/null 2>&1 || \
   fail "Google Cloud CLI (gcloud) was not found. Install it and reopen Git Bash."
 

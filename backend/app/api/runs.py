@@ -94,6 +94,34 @@ def list_runs(db: Session = Depends(get_db)) -> list[RunRead]:
     return [_to_run_read(r) for r in runs]
 
 
+@router.get("/latest", response_model=RunDetailRead, summary="Get latest run detail and events")
+def get_latest_run(db: Session = Depends(get_db)) -> RunDetailRead:
+    """Return the most recent run report, counts, errors, and structured run_events."""
+    run = db.execute(select(Run).order_by(Run.id.desc()).limit(1)).scalar_one_or_none()
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "No runs found yet.", "details": None},
+        )
+    events = db.execute(
+        select(RunEvent).where(RunEvent.run_id == run.id).order_by(RunEvent.id.asc())
+    ).scalars().all()
+    return RunDetailRead(
+        **_to_run_read(run).model_dump(),
+        events=[
+            RunEventRead(
+                id=e.id,
+                level=e.level,
+                phase=e.phase,
+                message=e.message,
+                payload=e.payload_json,
+                at=e.at,
+            )
+            for e in events
+        ],
+    )
+
+
 @router.get("/{run_id}", response_model=RunDetailRead, summary="Get run detail and events")
 def get_run_detail(run_id: int, db: Session = Depends(get_db)) -> RunDetailRead:
     """Return run report, counts, errors, and structured run_events."""

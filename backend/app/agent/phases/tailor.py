@@ -84,6 +84,13 @@ def run_application_bundles(
                 ctx.db.commit()
             except Exception as exc:
                 ctx.db.rollback()
+                if app is not None and app.id is not None:
+                    try:
+                        persisted_app = ctx.db.get(Application, app.id)
+                        if persisted_app is not None:
+                            persisted_app.needs_manual_review = True
+                    except Exception:
+                        pass
                 err = f"Failed generating bundle for {company.name} - {job.title}: {exc}"
                 ctx.errors.append(err)
                 ctx.log_event("PHASE_5_8", err, level="ERROR", payload={"job_id": job.id})

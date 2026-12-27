@@ -6,6 +6,8 @@ import type {
   CurriculumWeekItem,
   DailyBriefingItem,
   DashboardStats,
+  EmailAccountState,
+  EmailAccountsOverview,
   EmailItem,
   FactsLedgerResponse,
   FlashcardItem,
@@ -14,7 +16,9 @@ import type {
   InterviewSessionItem,
   JobDetail,
   JobListItem,
+  OutlookHealthExtended,
   PaginatedResponse,
+  PracticeReviewItem,
   ReplyItem,
   ResumeItem,
   RunDetail,
@@ -24,6 +28,8 @@ import type {
   StoryBankItem,
   StoryMatchItem,
   StudyPackItem,
+  TrainingPackItem,
+  UsageGuideResponse,
   WeaknessHeatmapItem,
 } from "../types/api";
 
@@ -153,7 +159,7 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   const apiKey = getStoredApiKey();
   if (apiKey) {
@@ -239,6 +245,14 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ schedule_cron }),
     }),
+  uploadGmailToken: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return requestJson<{ gmail_configured: boolean; token_path: string; message: string }>(
+      "/automation/gmail-token",
+      { method: "POST", body: form }
+    );
+  },
   searchLog: (runId?: number) =>
     requestJson<SearchLogItem[]>(runId ? `/stats/search-log?run_id=${runId}` : "/stats/search-log"),
   generateWeeklyInsights: () =>
@@ -268,6 +282,7 @@ export const api = {
       to_addr: string;
       subject: string;
       attachments: string[];
+      eml_path?: string;
       message: string;
     }>(`/jobs/${jobId}/create-outlook-draft`, {
       method: "POST",
@@ -277,6 +292,16 @@ export const api = {
     requestJson<{ status: string; workflow_stage: string }>(`/jobs/${jobId}/discard-draft`, {
       method: "POST",
     }),
+  findJobContact: (jobId: number) =>
+    requestJson<{
+      found: boolean;
+      email: string;
+      source_type: string;
+      source_url: string;
+      confidence: string;
+      search_url: string;
+      message: string;
+    }>(`/jobs/${jobId}/find-contact`, { method: "POST" }),
   sendJobSmtp: (
     jobId: number,
     payload: { to_addr?: string; confirm_send: boolean; subject_override?: string; body_override?: string }
@@ -355,13 +380,7 @@ export const api = {
   getOutlookStatus: () =>
     requestJson<{ available: boolean; account: string; error: string }>("/emails/outlook/status"),
   getOutlookHealth: () =>
-    requestJson<{
-      status: string;
-      outlook_running: boolean;
-      user_email?: string;
-      inbox_count?: number;
-      message?: string;
-    }>("/emails/outlook/health"),
+    requestJson<OutlookHealthExtended>("/emails/outlook/health"),
   syncOutlookSent: () =>
     requestJson<{ matched_sent: number }>("/emails/outlook/sync-sent", { method: "POST" }),
   syncMasterExcel: () =>
@@ -516,4 +535,76 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+  getEmailAccounts: () => requestJson<EmailAccountsOverview>("/email-accounts"),
+  directEmailLogin: (payload: { provider: "gmail" | "outlook"; email: string; app_password: string }) =>
+    requestJson<EmailAccountState>("/email-accounts/direct-login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  startGmailOAuth: (redirectUri?: string) =>
+    requestJson<{ auth_url: string; state: string }>(
+      `/email-accounts/gmail/oauth/start${
+        redirectUri ? `?redirect_uri=${encodeURIComponent(redirectUri)}` : ""
+      }`,
+      { method: "POST" }
+    ),
+  importGmailToken: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return requestJson<EmailAccountState>("/email-accounts/gmail/import-token", {
+      method: "POST",
+      body: form,
+    });
+  },
+  testGmailAccount: () =>
+    requestJson<EmailAccountState>("/email-accounts/gmail/test", { method: "POST" }),
+  syncGmailReplies: () =>
+    requestJson<{ status: string; synced: number; checked?: number; message?: string }>(
+      "/email-accounts/gmail/sync-replies",
+      { method: "POST" }
+    ),
+  disconnectGmail: () =>
+    requestJson<EmailAccountState>("/email-accounts/gmail/disconnect", { method: "POST" }),
+  detectOutlookAccount: () =>
+    requestJson<{ account: EmailAccountState; health: OutlookHealthExtended }>(
+      "/email-accounts/outlook/detect",
+      { method: "POST" }
+    ),
+  openOutlookTestDraft: (payload?: { to_addr?: string; subject?: string }) =>
+    requestJson<{ opened: boolean; provider: string; message: string }>(
+      "/email-accounts/outlook/test-draft",
+      { method: "POST", body: JSON.stringify(payload ?? {}) }
+    ),
+  disconnectOutlook: () =>
+    requestJson<EmailAccountState>("/email-accounts/outlook/disconnect", { method: "POST" }),
+  getUsageGuide: () => requestJson<UsageGuideResponse>("/training/guide"),
+  listTrainingPacks: () => requestJson<TrainingPackItem[]>("/training/syllabus"),
+  generateTrainingPack: (payload: {
+    topic: string;
+    role: string;
+    skill_level: string;
+    job_id?: number;
+    check_urls?: boolean;
+  }) =>
+    requestJson<TrainingPackItem>("/training/teach", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listPracticeReviews: () => requestJson<PracticeReviewItem[]>("/training/reviews"),
+  uploadPracticeReview: (payload: {
+    file: File;
+    review_type: "code_review" | "jd_document_review";
+    topic?: string;
+    job_id?: number;
+  }) => {
+    const form = new FormData();
+    form.append("file", payload.file);
+    form.append("review_type", payload.review_type);
+    if (payload.topic) form.append("topic", payload.topic);
+    if (payload.job_id) form.append("job_id", String(payload.job_id));
+    return requestJson<PracticeReviewItem>("/training/upload-review", {
+      method: "POST",
+      body: form,
+    });
+  },
 };

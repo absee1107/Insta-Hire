@@ -14,6 +14,7 @@ from app.api.applications import router as applications_router
 from app.api.auth import router as auth_router
 from app.api.automation import router as automation_router
 from app.api.deploy import router as deploy_router
+from app.api.email_accounts import router as email_accounts_router
 from app.api.emails import emails_router, files_router, replies_router
 from app.api.freelance import router as freelance_router
 from app.api.health import router as health_router
@@ -24,6 +25,8 @@ from app.api.resumes import router as resumes_router
 from app.api.runs import router as runs_router
 from app.api.settings import router as settings_router
 from app.api.stats import exports_router, stats_router
+from app.api.trainer import router as trainer_router
+from app.api.trainer_advanced import router as trainer_advanced_router
 from app.config import Settings, get_settings
 from app.db import create_db_engine, create_session_factory
 from app.schemas.common import ErrorResponse
@@ -135,6 +138,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 lock.acquired_at = None
                 db.commit()
 
+            from app.services.gcs_state import (
+                bootstrap_gmail_token_from_gcs,
+                bootstrap_master_resume_from_gcs,
+            )
+
+            bootstrap_master_resume_from_gcs(db, resolved_settings)
+            bootstrap_gmail_token_from_gcs(resolved_settings)
+
     cors_origins = [
         origin.strip()
         for origin in resolved_settings.frontend_origin.split(",")
@@ -167,6 +178,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(jobs_router, prefix="/api/v1")
     application.include_router(applications_router, prefix="/api/v1")
     application.include_router(emails_router, prefix="/api/v1")
+    application.include_router(email_accounts_router, prefix="/api/v1")
     application.include_router(replies_router, prefix="/api/v1")
     application.include_router(files_router, prefix="/api/v1")
     application.include_router(runs_router, prefix="/api/v1")
@@ -176,6 +188,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(insights_router, prefix="/api/v1")
     application.include_router(learning_router, prefix="/api/v1")
     application.include_router(freelance_router, prefix="/api/v1")
+    application.include_router(trainer_router, prefix="/api/v1")
+    application.include_router(trainer_advanced_router, prefix="/api/v1")
     application.include_router(deploy_router, prefix="/api/v1")
     application.include_router(automation_router, prefix="/api/v1")
 

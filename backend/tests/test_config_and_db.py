@@ -54,7 +54,7 @@ def test_sqlite_pragmas_enabled_on_file_db(tmp_path: Path) -> None:
 
     assert str(journal_mode).lower() == "wal"
     assert int(foreign_keys) == 1
-    assert int(busy_timeout) == 5000
+    assert int(busy_timeout) == 30000
     engine.dispose()
 
 

@@ -58,7 +58,7 @@ describe("JobPilot UI components", () => {
     expect(screen.getByText(/Approved/)).toBeInTheDocument();
   });
 
-  it("renders navigation sidebar and Download Excel button", () => {
+  it("renders navigation sidebar without bottom Excel/API key action stack", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
@@ -125,7 +125,9 @@ describe("JobPilot UI components", () => {
     );
     render(<App />);
     expect(screen.getByRole("heading", { name: "JobPilot" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Download Excel" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Download Excel" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Master Excel Log" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Set API Key|API Key Set/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Approval Queue/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Interview Coach/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Story Bank/i })).toBeInTheDocument();

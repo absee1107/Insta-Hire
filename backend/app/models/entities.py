@@ -699,3 +699,169 @@ class SuppressedAddress(TimestampMixin, Base):
     reason: Mapped[str] = mapped_column(String(120), nullable=False, default="bounce")
     source: Mapped[str] = mapped_column(String(120), nullable=False, default="system")
     ts: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)
+
+
+class EmailAccount(TimestampMixin, Base):
+    """Connected email account state for Gmail OAuth2 and Local Outlook MAPI (Task 32)."""
+
+    __tablename__ = "email_accounts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    avatar_url: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="Disconnected")
+    scopes: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    token_encrypted: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    last_verified: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)
+
+
+class TrainingContent(TimestampMixin, Base):
+    """Generated Teacher Mode syllabus and practice DOCX packs (Task 33)."""
+
+    __tablename__ = "training_content"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    topic: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    skill_level: Mapped[str] = mapped_column(String(64), nullable=False, default="intermediate")
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    syllabus_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    practice_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    resources_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    content_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)
+
+
+class UploadedPractice(TimestampMixin, Base):
+    """Uploaded code/notes/documents for Task 33 AI Trainer review."""
+
+    __tablename__ = "uploaded_practice"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    content_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    topic: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    uploaded_at: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)
+
+
+class PracticeReview(TimestampMixin, Base):
+    """Code review or JD-based document review results & DOCX artifact (Task 33)."""
+
+    __tablename__ = "reviews"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    upload_id: Mapped[int] = mapped_column(
+        ForeignKey("uploaded_practice.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    review_type: Mapped[str] = mapped_column(String(64), nullable=False, default="code_review")
+    score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="REVIEWED")
+    findings_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    docx_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)
+
+
+class SkillGraphNode(TimestampMixin, Base):
+    """Task 34 F1: Dependency graph of skills and prerequisites."""
+
+    __tablename__ = "skills_graph"
+
+    skill: Mapped[str] = mapped_column(String(120), primary_key=True)
+    prereqs: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="core")
+
+
+class LearnerState(TimestampMixin, Base):
+    """Task 34 F1: Per-user mastery score (0-100) for each skill."""
+
+    __tablename__ = "learner_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True, default="default-user")
+    skill: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    mastery: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    last_tested: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class PracticeLab(TimestampMixin, Base):
+    """Task 34 F2: Generated runnable hands-on coding/SQL/DAX lab."""
+
+    __tablename__ = "labs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    skill: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    language: Mapped[str] = mapped_column(String(32), nullable=False, default="python")
+    task_description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    starter_code: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    tests_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    rubric_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)
+
+
+class LabAttempt(TimestampMixin, Base):
+    """Task 34 F2: Submitted lab output/code and auto-grader feedback."""
+
+    __tablename__ = "lab_attempts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lab_id: Mapped[int] = mapped_column(
+        ForeignKey("labs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    submitted_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="GRADED")
+    feedback_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)
+
+
+class WrittenAnswer(TimestampMixin, Base):
+    """Task 34 F8: Long-form written answer graded against interview rubric."""
+
+    __tablename__ = "written_answers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+    topic: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    interviewer_mode: Mapped[str] = mapped_column(String(64), nullable=False, default="Strict Technical")
+    score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="GRADED")
+    feedback_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)
+
+
+class SocraticSession(TimestampMixin, Base):
+    """Task 34 F6: Question-first Socratic tutor conversation (max 5 turns)."""
+
+    __tablename__ = "socratic_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    topic: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="Socratic")
+    turns_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default=utc_now_iso)

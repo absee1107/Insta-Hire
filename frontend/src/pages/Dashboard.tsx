@@ -8,10 +8,11 @@ import {
   CheckCircle2,
   Clock,
   FileEdit,
-  Inbox,
   Layers,
+  MapPin,
   Play,
   RefreshCw,
+  Search,
   Send,
   Sparkles,
   Target,
@@ -38,11 +39,51 @@ export function Dashboard() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { pushToast } = useToast();
-  const [showSplash, setShowSplash] = useState(false);
+  const [showSplash, setShowSplash] = useState(() => {
+    try {
+      return localStorage.getItem("jobpilot_splash_seen") !== "1";
+    } catch {
+      return false;
+    }
+  });
+  const [heroQuery, setHeroQuery] = useState("");
+  const [heroLocation, setHeroLocation] = useState("");
+  const [bookmarkedIds, setBookmarkedIds] = useState<number[]>(() => {
+    try {
+      const raw = localStorage.getItem("jobpilot_bookmarks");
+      return raw ? (JSON.parse(raw) as number[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const toggleBookmark = (id: number) => {
+    setBookmarkedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      try {
+        localStorage.setItem("jobpilot_bookmarks", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const statsQuery = useQuery({
     queryKey: ["dashboard-stats"],
     queryFn: api.dashboardStats,
+  });
+
+  const emailAccountsQuery = useQuery({
+    queryKey: ["email-accounts"],
+    queryFn: api.getEmailAccounts,
+    retry: false,
+  });
+
+  const outlookHealthQuery = useQuery({
+    queryKey: ["outlook-health"],
+    queryFn: api.getOutlookHealth,
+    retry: false,
   });
 
   const jobsPreviewQuery = useQuery({
@@ -84,7 +125,12 @@ export function Dashboard() {
   const runMutation = useMutation({
     mutationFn: () => api.triggerRun(),
     onSuccess: (run) => {
-      pushToast(`Run #${run.id} finished (${run.status})`, "success");
+      if (run.status === "FAILED") {
+        const reason = run.errors?.[0] || "Pipeline run failed. Check Run History.";
+        pushToast(`Run #${run.id} failed: ${reason}`, "error");
+      } else {
+        pushToast(`Run #${run.id} finished (${run.status})`, "success");
+      }
       void queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-jobs-preview"] });
       void queryClient.invalidateQueries({ queryKey: ["search-log"] });
@@ -116,6 +162,17 @@ export function Dashboard() {
       pushToast("Daily schedule saved.", "success");
       void queryClient.invalidateQueries({ queryKey: ["automation-status"] });
       void queryClient.invalidateQueries({ queryKey: ["settings"] });
+    },
+    onError: (err: Error) => pushToast(err.message, "error"),
+  });
+
+  const gmailTokenMutation = useMutation({
+    mutationFn: (file: File) => api.uploadGmailToken(file),
+    onSuccess: (res) => {
+      pushToast(res.message, "success");
+      void queryClient.invalidateQueries({ queryKey: ["automation-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
     },
     onError: (err: Error) => pushToast(err.message, "error"),
   });
@@ -214,10 +271,36 @@ export function Dashboard() {
 
           <div className="rounded-xl bg-[#F3F0FF]/70 dark:bg-[#221E38] p-4 space-y-2">
             <p className="text-xs font-semibold uppercase text-[#636E72]">Email configuration</p>
-            <p className="text-xs">
-              Gmail OAuth:{" "}
-              <strong>{automation.gmail_configured ? "Connected" : "Token not configured"}</strong>
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs">
+                Gmail OAuth:{" "}
+                <strong>{automation.gmail_configured ? "Connected" : "Token not configured"}</strong>
+              </p>
+              {!automation.gmail_configured && (
+                <label className="inline-flex items-center gap-1.5 rounded-full border border-[#6C5CE7]/40 bg-white dark:bg-[#171525] px-3 py-1 text-[11px] font-semibold text-[#6C5CE7] dark:text-[#A29BFE] cursor-pointer hover:bg-[#EAE5FF] dark:hover:bg-[#29234A]">
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) gmailTokenMutation.mutate(f);
+                    }}
+                  />
+                  <span>
+                    {gmailTokenMutation.isPending ? "Uploading..." : "Upload gmail_token.json"}
+                  </span>
+                </label>
+              )}
+            </div>
+            {!automation.gmail_configured && (
+              <p className="text-[11px] text-[#636E72] dark:text-slate-400">
+                Run <code>python scripts/authorize_gmail.py</code> locally with your Google Cloud
+                OAuth <code>credentials.json</code>, then upload{" "}
+                <code>backend/secrets/gmail_token.json</code> here.
+              </p>
+            )}
             {automation.email_preview ? (
               <div className="text-xs space-y-1">
                 <p>
@@ -295,7 +378,7 @@ export function Dashboard() {
         <span>
           {isUnauthorized
             ? "Unauthorized (401): Unlock the dashboard by loading your .env or secrets.txt file, or pasting API_KEY."
-            : "Backend unreachable on port 8000. Start the backend server (uvicorn app.main:app --port 8000) or Docker Compose."}
+            : "Backend unreachable at configured API URL. Start the backend server or check VITE_BACKEND_URL."}
         </span>
         {isUnauthorized && (
           <button
@@ -318,44 +401,40 @@ export function Dashboard() {
 
   const kpiCards = [
     {
-      label: "Total Matched Jobs",
+      label: "Total Matched",
       value: data.kpis.found ?? 0,
       icon: Briefcase,
-      accentBg: "bg-[#00CEC9]/15 text-[#008E8A] dark:text-[#00CEC9]",
-      border: "border-t-4 border-t-[#00CEC9]",
+      cardBg: "bg-[#4E36E2]",
     },
     {
       label: "Shortlisted",
       value: data.kpis.shortlisted ?? 0,
       icon: Sparkles,
-      accentBg: "bg-[#A29BFE]/20 text-[#6C5CE7] dark:text-[#A29BFE]",
-      border: "border-t-4 border-t-[#A29BFE]",
+      cardBg: "bg-[#45A5FF]",
     },
     {
       label: "Drafts Ready",
       value: data.kpis.drafts ?? 0,
       icon: FileEdit,
-      accentBg: "bg-[#FDCB6E]/25 text-[#9B6200] dark:text-[#FDCB6E]",
-      border: "border-t-4 border-t-[#FDCB6E]",
+      cardBg: "bg-[#1AC973]",
     },
     {
       label: "Applications Sent",
       value: data.kpis.sent ?? 0,
       icon: CheckCircle2,
-      accentBg: "bg-[#55EFC4]/25 text-[#007B5E] dark:text-[#55EFC4]",
-      border: "border-t-4 border-t-[#55EFC4]",
-    },
-    {
-      label: "Unread Replies",
-      value: data.kpis.replies ?? 0,
-      icon: Inbox,
-      accentBg: "bg-[#FF7675]/20 text-[#C0392B] dark:text-[#FF7675]",
-      border: "border-t-4 border-t-[#FF7675]",
+      cardBg: "bg-[#95D614]",
     },
   ];
 
   const bulletIcons = [Target, Send, Layers, Clock, BookOpen];
   const recentJobs = jobsPreviewQuery.data?.items ?? [];
+  const topCompanies = Array.from(
+    new Set(
+      [...recentJobs.map((j) => j.company_name), ...(data.top_jobs ?? []).map((j) => j.company)]
+        .map((c) => (c || "").trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 6);
   const automation = automationQuery.data;
   const cronParts = automation?.schedule_cron.split(" ") ?? [];
   const initialTime =
@@ -366,45 +445,169 @@ export function Dashboard() {
   return (
     <div className="space-y-6">
       {showSplash && (
-        <WelcomeSplash candidateName={candidateName} onDismiss={() => setShowSplash(false)} />
+        <WelcomeSplash
+          candidateName={candidateName}
+          onDismiss={() => {
+            try {
+              localStorage.setItem("jobpilot_splash_seen", "1");
+            } catch {
+              // ignore storage errors
+            }
+            setShowSplash(false);
+          }}
+        />
       )}
 
-      {/* Jobspot Greeting Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#2D3436] dark:text-white">
-            Hello, {firstName} 👋
-          </h2>
-          <p className="text-sm text-[#636E72] dark:text-slate-400 mt-0.5">
-            You have {dueCardsCount} flashcard review(s) and {followUpsCount} follow-up(s) today.{" "}
-            {data.latest_run
-              ? `Latest run #${data.latest_run.id} (${data.latest_run.status}) • ${formatIstTimestamp(
-                  data.latest_run.started_at
-                )}`
-              : "No runs executed yet."}
-          </p>
+      {/* Layout A: Lavender Hero Banner with Search Bar */}
+      <section className="rounded-2xl bg-gradient-to-br from-[#F6F2FC] via-[#FAF7FF] to-[#EDE5FA] dark:from-[#1B152C] dark:to-[#171525] border border-[#EDE5FA] dark:border-[#2A2442] p-6 sm:p-8 shadow-soft space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#1F1B2E] dark:text-white">
+              Hello, {firstName} — find your next AI role
+            </h2>
+            <p className="text-sm text-[#6B647A] dark:text-slate-400">
+              {dueCardsCount} flashcard review(s) and {followUpsCount} follow-up(s) due today.{" "}
+              {data.latest_run
+                ? `Latest run #${data.latest_run.id} (${data.latest_run.status}) • ${formatIstTimestamp(
+                    data.latest_run.started_at
+                  )}`
+                : "No runs executed yet."}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowSplash(true)}
+              title="Preview Welcome Screen"
+              className="h-10 w-10 rounded-full bg-white dark:bg-[#29234A] border border-[#EDE5FA] text-[#6A00D4] dark:text-[#D8B4FE] font-bold text-sm flex items-center justify-center hover:bg-[#6A00D4] hover:text-white transition shadow-soft"
+            >
+              {firstName[0]?.toUpperCase() || "S"}
+            </button>
+            <button
+              type="button"
+              onClick={() => runMutation.mutate()}
+              disabled={runMutation.isPending}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#6A00D4] hover:bg-[#5500AA] disabled:opacity-60 text-white px-5 py-2.5 text-sm font-semibold shadow-purple transition"
+            >
+              <Play className="h-4 w-4" />
+              <span>{runMutation.isPending ? "Running..." : "Run Pipeline Now"}</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        {/* White 3-part Hero Search Bar */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const params = new URLSearchParams();
+            if (heroQuery.trim()) params.set("q", heroQuery.trim());
+            if (heroLocation.trim()) params.set("location", heroLocation.trim());
+            navigate(`/jobs${params.toString() ? `?${params.toString()}` : ""}`);
+          }}
+          className="rounded-xl bg-white dark:bg-[#0F0E17] p-2 border border-[#EDE5FA] dark:border-[#2A2442] shadow-purple flex flex-col md:flex-row items-stretch md:items-center gap-2 max-w-3xl"
+        >
+          <label className="flex-1 flex items-center gap-2 px-3 py-2">
+            <Search className="h-4 w-4 text-[#6B647A] shrink-0" />
+            <input
+              type="search"
+              value={heroQuery}
+              onChange={(e) => setHeroQuery(e.target.value)}
+              placeholder="Job title, Keyword..."
+              aria-label="Search job title or keyword"
+              className="w-full bg-transparent text-sm focus:outline-none"
+            />
+          </label>
+          <div className="hidden md:block w-px h-7 bg-[#EDE5FA] dark:bg-slate-700" />
+          <label className="flex-1 flex items-center gap-2 px-3 py-2">
+            <MapPin className="h-4 w-4 text-[#6B647A] shrink-0" />
+            <input
+              type="text"
+              value={heroLocation}
+              onChange={(e) => setHeroLocation(e.target.value)}
+              placeholder="Location (e.g. Bengaluru, Remote)"
+              aria-label="Search location"
+              className="w-full bg-transparent text-sm focus:outline-none"
+            />
+          </label>
           <button
-            type="button"
-            onClick={() => setShowSplash(true)}
-            title="Preview Welcome Screen"
-            className="h-10 w-10 rounded-full bg-[#6C5CE7]/15 text-[#6C5CE7] dark:text-[#A29BFE] font-bold text-sm flex items-center justify-center hover:bg-[#6C5CE7] hover:text-white transition"
+            type="submit"
+            className="rounded-lg bg-[#6A00D4] hover:bg-[#5500AA] text-white px-7 py-2.5 text-sm font-semibold shadow-purple transition shrink-0"
           >
-            {firstName[0]?.toUpperCase() || "S"}
+            Find Job
           </button>
-          <button
-            type="button"
-            onClick={() => runMutation.mutate()}
-            disabled={runMutation.isPending}
-            className="inline-flex items-center gap-2 rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] disabled:opacity-60 text-white px-6 py-2.5 text-sm font-semibold shadow-purple transition"
+        </form>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span>Suggestion:</span>
+          {["GenAI Architect", "Data Analytics", "Delivery Manager", "Power BI", "Databricks"].map(
+            (kw) => (
+              <button
+                key={kw}
+                type="button"
+                onClick={() => navigate(`/jobs?q=${encodeURIComponent(kw)}`)}
+                className="font-medium text-[#4B445C] dark:text-[#D8B4FE] hover:text-[#6A00D4] hover:underline"
+              >
+                {kw}
+              </button>
+            )
+          )}
+          <span className="mx-1 text-[#D4C2F2]">|</span>
+          <Link
+            to="/settings?tab=email"
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              emailAccountsQuery.data?.gmail.status === "Connected"
+                ? "bg-[#DCFCE7] text-[#15803D]"
+                : "bg-white border border-[#EDE5FA] text-[#6B647A] hover:text-[#6A00D4]"
+            }`}
           >
-            <Play className="h-4 w-4" />
-            <span>{runMutation.isPending ? "Running..." : "Run Pipeline Now"}</span>
-          </button>
+            Gmail: {emailAccountsQuery.data?.gmail.status === "Connected" ? "Connected" : "Setup"}
+          </Link>
+          <Link
+            to="/settings?tab=email"
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              outlookHealthQuery.data?.outlook_running && outlookHealthQuery.data?.logged_in
+                ? "bg-[#DCFCE7] text-[#15803D]"
+                : "bg-white border border-[#EDE5FA] text-[#6B647A] hover:text-[#6A00D4]"
+            }`}
+          >
+            Outlook:{" "}
+            {outlookHealthQuery.data?.outlook_running && outlookHealthQuery.data?.logged_in
+              ? "Ready"
+              : "Setup"}
+          </Link>
         </div>
-      </div>
+      </section>
+
+      {data.latest_run?.status === "FAILED" && data.latest_run.errors && data.latest_run.errors.length > 0 && (
+        <div className="jobspot-card border-[#FF7675]/50 bg-[#FF7675]/10 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm text-[#2D3436] dark:text-red-200">
+            <AlertTriangle className="h-4 w-4 text-[#C0392B] dark:text-[#FF7675] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                Latest run #{data.latest_run.id} failed: {data.latest_run.errors[0]}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {/resume|facts ledger/i.test(data.latest_run.errors[0]) ? (
+              <Link
+                to="/resumes"
+                className="rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white px-4 py-1.5 text-xs font-semibold shadow-purple"
+              >
+                Upload Master Resume
+              </Link>
+            ) : (
+              <Link
+                to="/runs"
+                className="rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white px-4 py-1.5 text-xs font-semibold shadow-purple"
+              >
+                View Run History
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
 
       {automation && (
         <AutomationFinalizationPanel
@@ -477,31 +680,38 @@ export function Dashboard() {
         </div>
       )}
 
-      {/* Top Colorful Accent Widgets */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-        {kpiCards.map(({ label, value, icon: Icon, accentBg, border }) => (
-          <div key={label} className={`jobspot-card p-4 ${border} flex flex-col justify-between gap-2`}>
-            <div className="flex items-center justify-between">
-              <p className="text-[11px] font-semibold text-[#636E72] uppercase">{label}</p>
-              <span className={`h-8 w-8 rounded-xl flex items-center justify-center ${accentBg}`}>
-                <Icon className="h-4 w-4" />
-              </span>
+      {/* Jobie Signature 4 Vibrant KPI Stat Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {kpiCards.map(({ label, value, icon: Icon, cardBg }) => (
+          <div
+            key={label}
+            className={`${cardBg} text-white rounded-2xl p-5 shadow-purple flex items-center justify-between gap-3 transition-transform hover:-translate-y-0.5`}
+          >
+            <div className="h-12 w-12 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+              <Icon className="h-6 w-6 text-white" />
             </div>
-            <p className="text-2xl font-extrabold tabular-nums text-[#2D3436] dark:text-white">{value}</p>
+            <div className="text-right">
+              <p className="text-xs font-medium text-white/85">{label}</p>
+              <p className="text-3xl font-extrabold tabular-nums leading-tight mt-0.5">{value}</p>
+            </div>
           </div>
         ))}
       </div>
 
-      {/* Recent Job Matches (Jobspot Card Grid) */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-base font-bold text-[#2D3436] dark:text-white">Recent Job Matches</h3>
-            <p className="text-xs text-[#636E72]">{data.empty_state_reasons?.sent}</p>
-          </div>
-          <Link to="/jobs" className="text-xs font-semibold text-[#6C5CE7] hover:underline">
-            Explore all jobs →
-          </Link>
+      {/* Layout A: Centered Featured Jobs Section */}
+      <section className="space-y-5 pt-2">
+        <div className="text-center space-y-1">
+          <h3 className="text-2xl font-extrabold tracking-tight text-[#1F1B2E] dark:text-white">
+            Featured Jobs
+          </h3>
+          <p className="text-sm text-[#6B647A] dark:text-slate-400">
+            Choose jobs from your top matches and draft your tailored application.
+          </p>
+          <p className="text-xs text-[#6B647A]">
+            {[data.empty_state_reasons?.shortlisted, data.empty_state_reasons?.sent]
+              .filter(Boolean)
+              .join(" • ")}
+          </p>
         </div>
 
         {recentJobs.length === 0 ? (
@@ -513,27 +723,70 @@ export function Dashboard() {
               "Upload your active resume and click Run Pipeline Now to discover and score matching India jobs."
             }
             action={
-              <button
-                type="button"
-                onClick={() => runMutation.mutate()}
-                className="rounded-full bg-[#6C5CE7] hover:bg-[#5A4BCC] text-white px-5 py-2 text-xs font-semibold shadow-purple"
-              >
-                Start Discovery Run
-              </button>
+              data.latest_run?.status === "FAILED" &&
+              /resume|facts ledger/i.test(data.latest_run.errors?.[0] || "") ? (
+                <Link
+                  to="/resumes"
+                  className="inline-block rounded-lg bg-[#6A00D4] hover:bg-[#5500AA] text-white px-5 py-2 text-xs font-semibold shadow-purple"
+                >
+                  Upload Master Resume
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => runMutation.mutate()}
+                  className="rounded-lg bg-[#6A00D4] hover:bg-[#5500AA] text-white px-5 py-2 text-xs font-semibold shadow-purple"
+                >
+                  Start Discovery Run
+                </button>
+              )
             }
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {recentJobs.map((job) => (
-              <JobCard
-                key={job.id}
-                job={job}
-                onViewDetails={(jobId) => navigate(`/jobs?jobId=${jobId}`)}
-              />
-            ))}
-          </div>
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {recentJobs.map((job) => (
+                <JobCard
+                  key={job.id}
+                  job={job}
+                  isBookmarked={bookmarkedIds.includes(job.id)}
+                  onToggleBookmark={toggleBookmark}
+                  onViewDetails={(jobId) => navigate(`/jobs?jobId=${jobId}`)}
+                />
+              ))}
+            </div>
+            <div className="text-center pt-1">
+              <Link
+                to="/jobs"
+                className="text-sm font-semibold text-[#6A00D4] dark:text-[#D8B4FE] underline underline-offset-4 hover:text-[#5500AA]"
+              >
+                View all
+              </Link>
+            </div>
+          </>
         )}
       </section>
+
+      {/* Top Companies Hiring Now Strip (derived from real discovered jobs) */}
+      {topCompanies.length > 0 && (
+        <section className="py-5 border-y border-[#EDE5FA] dark:border-[#2A2442] text-center space-y-4">
+          <p className="text-xs font-semibold text-[#6B647A] dark:text-slate-400">
+            Top companies in your discovered feed
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-x-10 gap-y-3">
+            {topCompanies.map((company) => (
+              <button
+                key={company}
+                type="button"
+                onClick={() => navigate(`/jobs?q=${encodeURIComponent(company)}`)}
+                className="text-base font-extrabold tracking-tight text-[#4B445C]/80 dark:text-slate-300 hover:text-[#6A00D4] transition"
+              >
+                {company}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Funnel & Fit Score Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -546,7 +799,7 @@ export function Dashboard() {
                 <XAxis dataKey="stage" fontSize={12} />
                 <YAxis allowDecimals={false} fontSize={12} />
                 <Tooltip />
-                <Bar dataKey="count" fill="#6C5CE7" radius={[8, 8, 0, 0]} />
+                <Bar dataKey="count" fill="#6A00D4" radius={[8, 8, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -715,6 +968,53 @@ export function Dashboard() {
           )}
         </section>
       </div>
+      {/* Layout A: 4-Column Lavender Footer */}
+      <footer className="rounded-2xl bg-[#F6F2FC] dark:bg-[#171525] border border-[#EDE5FA] dark:border-[#2A2442] p-6 sm:p-8">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-6 text-xs">
+          <div className="col-span-2 md:col-span-1 space-y-2">
+            <div className="flex items-center gap-2">
+              <div className="h-7 w-7 rounded-md bg-[#6A00D4] text-white font-extrabold text-[11px] flex items-center justify-center">
+                JP
+              </div>
+              <span className="text-sm font-bold text-[#6A00D4] dark:text-[#D8B4FE]">JobPilot</span>
+            </div>
+            <p className="text-[#6B647A] dark:text-slate-400 leading-relaxed">
+              Autonomous job discovery, Facts-Ledger resume tailoring, and draft-first outreach.
+            </p>
+            <p className="text-[11px] text-[#6B647A]">Mode: {automation?.scheduler_state || "LOCAL"}</p>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="font-bold text-[#6A00D4] dark:text-[#D8B4FE]">Quick Link</h4>
+            <ul className="space-y-1.5 text-[#6B647A] dark:text-slate-400">
+              <li><Link to="/" className="hover:text-[#6A00D4]">Dashboard</Link></li>
+              <li><Link to="/jobs" className="hover:text-[#6A00D4]">Job Search</Link></li>
+              <li><Link to="/applications" className="hover:text-[#6A00D4]">Tracker</Link></li>
+              <li><Link to="/runs" className="hover:text-[#6A00D4]">Run History</Link></li>
+            </ul>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="font-bold text-[#6A00D4] dark:text-[#D8B4FE]">Candidate</h4>
+            <ul className="space-y-1.5 text-[#6B647A] dark:text-slate-400">
+              <li><Link to="/resumes" className="hover:text-[#6A00D4]">Master Resume</Link></li>
+              <li><Link to="/interview-coach" className="hover:text-[#6A00D4]">Interview Coach</Link></li>
+              <li><Link to="/story-bank" className="hover:text-[#6A00D4]">Story Bank</Link></li>
+              <li><Link to="/learning-hub" className="hover:text-[#6A00D4]">Learning Hub</Link></li>
+            </ul>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="font-bold text-[#6A00D4] dark:text-[#D8B4FE]">Tools &amp; Safety</h4>
+            <ul className="space-y-1.5 text-[#6B647A] dark:text-slate-400">
+              <li><Link to="/approval-queue" className="hover:text-[#6A00D4]">Approval Queue</Link></li>
+              <li><Link to="/replies" className="hover:text-[#6A00D4]">Replies</Link></li>
+              <li><Link to="/freelance" className="hover:text-[#6A00D4]">Freelance Bids</Link></li>
+              <li><Link to="/settings" className="hover:text-[#6A00D4]">Settings</Link></li>
+            </ul>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

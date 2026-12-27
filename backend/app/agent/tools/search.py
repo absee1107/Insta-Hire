@@ -862,13 +862,13 @@ class GoogleCseSearchProvider(SearchProvider):
         return hits
 
 
-def build_search_provider(provider_name: str, api_key: str) -> SearchProvider:
+def build_search_provider(provider_name: str, api_key: str, cx: str = "") -> SearchProvider:
     """Factory selecting the configured SearchProvider with multi-portal public fallback."""
     name = provider_name.strip().lower()
     if name == "serpapi" and api_key.strip():
         return SerpApiSearchProvider(api_key=api_key.strip())
-    if name == "google_cse" and api_key.strip():
-        return GoogleCseSearchProvider(api_key=api_key.strip())
+    if name == "google_cse" and api_key.strip() and cx.strip():
+        return GoogleCseSearchProvider(api_key=api_key.strip(), cx=cx.strip())
     if name == "fixture":
         return FixtureSearchProvider([])
     return BuiltinPublicSearchProvider()

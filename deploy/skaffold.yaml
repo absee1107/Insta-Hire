@@ -4,6 +4,6 @@ metadata:
   name: jobpilot-backend
 manifests:
   rawYaml:
-    - deploy/cloudrun-backend.yaml
+    - cloudrun-backend.yaml
 deploy:
   cloudrun: {}

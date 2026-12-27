@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import PurePath
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from googleapiclient.errors import HttpError
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -127,10 +128,77 @@ def get_automation_status(
         "scheduler_job": scheduler_job_name(settings),
         "run_job": settings.gcp_run_job_name,
         "gmail_configured": (
-            settings.mail_provider == "gmail"
-            and GmailEmailProvider(settings.gmail_token_file).verify_access()
+            (
+                str(get_setting(db, "MAIL_PROVIDER", settings.mail_provider)).lower() == "gmail"
+                or settings.effective_gmail_token_file.exists()
+            )
+            and GmailEmailProvider(
+                settings.effective_gmail_token_file,
+                verify_refresh=(settings.app_env != "test"),
+            ).verify_access()
         ),
         "email_preview": _email_preview(db),
+    }
+
+
+@router.post("/gmail-token", summary="Upload authorized gmail_token.json for Gmail OAuth")
+async def upload_gmail_token(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict[str, object]:
+    """Validate an OAuth token JSON file with gmail.compose scope, save it, and sync to GCS."""
+    raw_bytes = await file.read()
+    if not raw_bytes or len(raw_bytes) > 256_000:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "INVALID_GMAIL_TOKEN",
+                "message": "Uploaded token file is empty or too large.",
+                "details": None,
+            },
+        )
+    try:
+        info = json.loads(raw_bytes.decode("utf-8-sig"))
+        from google.oauth2.credentials import Credentials
+
+        creds = Credentials.from_authorized_user_info(info)
+        if not creds.has_scopes(["https://www.googleapis.com/auth/gmail.compose"]):
+            raise ValueError("Token lacks required https://www.googleapis.com/auth/gmail.compose scope.")
+        if not (creds.valid or creds.refresh_token):
+            raise ValueError("Token is expired and has no refresh_token; re-run scripts/authorize_gmail.py.")
+        if settings.app_env != "test" and not creds.valid:
+            from google.auth.transport.requests import Request as GoogleAuthRequest
+
+            creds.refresh(GoogleAuthRequest())
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "INVALID_GMAIL_TOKEN",
+                "message": f"Invalid Gmail OAuth token JSON: {exc}",
+                "details": None,
+            },
+        ) from exc
+
+    target_path = settings.gmail_token_file
+    try:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_bytes(raw_bytes)
+    except OSError:
+        target_path = settings.data_dir / "secrets" / "gmail_token.json"
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_bytes(raw_bytes)
+    upsert_setting(db, "MAIL_PROVIDER", "gmail")
+    db.commit()
+
+    from app.services.gcs_state import sync_gmail_token_to_gcs
+
+    sync_gmail_token_to_gcs(settings, target_path)
+    return {
+        "gmail_configured": True,
+        "token_path": str(target_path),
+        "message": "Gmail OAuth token uploaded and verified.",
     }
 
 

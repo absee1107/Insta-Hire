@@ -58,7 +58,7 @@ class CloudDeployConfig:
                     "tag": image_uri,
                 }
             ],
-            "skaffoldConfigPath": "skaffold.yaml",
+            "skaffoldConfigPath": "deploy/skaffold.yaml",
         }
 
 

@@ -30,10 +30,23 @@ def run_preflight(ctx: RunContext) -> bool:
         ctx.assumptions.append("CandidateProfile not configured; using Facts Ledger identity defaults.")
 
     active = get_active_ledger(ctx.db)
+    if active is None and ctx.settings.app_env != "test":
+        from app.services.gcs_state import bootstrap_gmail_token_from_gcs, bootstrap_master_resume_from_gcs
+
+        if bootstrap_master_resume_from_gcs(ctx.db, ctx.settings):
+            active = get_active_ledger(ctx.db)
+        bootstrap_gmail_token_from_gcs(ctx.settings)
     if active is None:
         ctx.errors.append("No active resume / Facts Ledger found. Upload a resume first.")
         ctx.log_event("PHASE_0", "Missing active Facts Ledger", level="ERROR")
         return False
+
+    # Switch to GmailEmailProvider if DB override MAIL_PROVIDER=gmail is set and token is present
+    gmail_tok = ctx.settings.effective_gmail_token_file
+    if str(get_setting(ctx.db, "MAIL_PROVIDER", "")).lower() == "gmail" and gmail_tok.exists():
+        from app.agent.tools.mail import GmailEmailProvider
+
+        ctx.mail_provider = GmailEmailProvider(gmail_tok, verify_refresh=(ctx.settings.app_env != "test"))
 
     resume_row, ledger_row = active
     ctx.ledger = ledger_row.ledger_json

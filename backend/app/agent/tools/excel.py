@@ -48,11 +48,11 @@ _STATUS_FILLS: dict[str, PatternFill] = {
 }
 
 
-def _fmt_ist_safe(ts: str | None) -> str:
+def _fmt_ist_safe(ts: str | None, fmt: str = "%Y-%m-%d %H:%M IST") -> str:
     if not ts:
         return ""
     try:
-        return format_ist(ts)
+        return format_ist(ts, fmt=fmt)
     except Exception:
         return ts
 
@@ -534,21 +534,22 @@ def sync_to_excel(db: Session, data_dir: Path) -> Path:
         ws_history,
         ["Timestamp (IST)", "Entity", "Field", "Old Status", "New Status", "Actor", "Reason"],
     )
-    seen_history: set[tuple[str, str, str, str]] = set()
+    seen_history: set[tuple[str, str, str, str, str]] = set()
     for prior in existing_history_rows:
         ws_history.append(list(prior))
         sig = (
             str(prior[0] if len(prior) > 0 else ""),
             str(prior[1] if len(prior) > 1 else ""),
             str(prior[2] if len(prior) > 2 else ""),
+            str(prior[3] if len(prior) > 3 else ""),
             str(prior[4] if len(prior) > 4 else ""),
         )
         seen_history.add(sig)
 
     for ch in db.execute(select(ChangeLog).order_by(ChangeLog.id.asc())).scalars().all():
-        ts_str = _fmt_ist_safe(ch.changed_at)
+        ts_str = _fmt_ist_safe(ch.changed_at, fmt="%Y-%m-%d %H:%M:%S IST")
         ent = f"{ch.entity_table}#{ch.entity_id}"
-        sig = (ts_str, ent, ch.field, ch.new_value)
+        sig = (ts_str, ent, ch.field, ch.old_value, ch.new_value)
         if sig in seen_history:
             continue
         seen_history.add(sig)

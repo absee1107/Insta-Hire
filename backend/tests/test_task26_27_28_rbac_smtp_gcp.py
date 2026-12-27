@@ -215,10 +215,10 @@ def test_task27_smtp_direct_send_and_safeguards(tmp_path: Path) -> None:
 
 def test_task28_gcp_cloud_deploy_config_and_endpoints(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[2]
-    assert (repo_root / "clouddeploy.yaml").exists()
-    assert (repo_root / "skaffold.yaml").exists()
-    assert (repo_root / "cloudbuild.yaml").exists()
-    assert "project-5a8ddd45-8003-48cf-807" in (repo_root / "clouddeploy.yaml").read_text(encoding="utf-8")
+    assert (repo_root / "deploy" / "clouddeploy.yaml").exists()
+    assert (repo_root / "deploy" / "skaffold.yaml").exists()
+    assert (repo_root / "deploy" / "cloudbuild.yaml").exists()
+    assert "project-5a8ddd45-8003-48cf-807" in (repo_root / "deploy" / "clouddeploy.yaml").read_text(encoding="utf-8")
 
     cfg = Settings(
         _env_file=None,

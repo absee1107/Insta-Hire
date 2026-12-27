@@ -1,16 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
-function readDevApiKey(): string {
-  const environmentKey = process.env.API_KEY?.trim();
-  if (environmentKey) return environmentKey;
+const CONFIG_DIR = path.dirname(fileURLToPath(import.meta.url));
 
+function readDevApiKey(): string {
   const candidates = [
-    path.resolve(process.cwd(), "../backend/.env"),
-    path.resolve(process.cwd(), "../.env"),
+    path.resolve(CONFIG_DIR, "../backend/.env"),
+    path.resolve(CONFIG_DIR, "../.env"),
   ];
   for (const envPath of candidates) {
     if (!fs.existsSync(envPath)) continue;
@@ -23,13 +23,12 @@ function readDevApiKey(): string {
       if (unquoted) return unquoted;
     }
   }
-  return "";
+  return process.env.API_KEY?.trim() || "";
 }
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const backendUrl = env.VITE_BACKEND_URL || "http://127.0.0.1:8000";
-  const devApiKey = mode === "development" ? readDevApiKey() : "";
 
   return {
     plugins: [react()],
@@ -40,9 +39,12 @@ export default defineConfig(({ mode }) => {
           target: backendUrl,
           changeOrigin: true,
           configure: (proxy) => {
-            proxy.on("proxyReq", (proxyReq) => {
-              if (devApiKey) {
-                proxyReq.setHeader("x-api-key", devApiKey);
+            proxy.on("proxyReq", (proxyReq, req) => {
+              if (mode === "development" && !(req.url || "").startsWith("/api/v1/auth/")) {
+                const liveApiKey = readDevApiKey();
+                if (liveApiKey) {
+                  proxyReq.setHeader("x-api-key", liveApiKey);
+                }
               }
             });
           },

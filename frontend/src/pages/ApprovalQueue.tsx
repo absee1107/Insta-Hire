@@ -45,6 +45,7 @@ export function ApprovalQueue() {
     onSuccess: () => {
       pushToast("Draft regenerated.", "success");
       void queryClient.invalidateQueries({ queryKey: ["applications"] });
+      void queryClient.invalidateQueries({ queryKey: ["approval-details"] });
     },
     onError: (err: Error) => pushToast(err.message, "error"),
   });

@@ -360,7 +360,7 @@ def generate_application_bundle(
     """Create all job folder artifacts, validate claims/gates, and draft/send email."""
     now = utc_now()
     date_folder = format_ist(now, "%Y-%m-%d")
-    folder_slug = sanitize_segment(f"{company.name}_{job.title}_{job.source_job_id}", max_length=90)
+    folder_slug = sanitize_segment(f"{company.name}_{job.title}_{job.source_job_id}", max_length=55)
     job_folder = data_dir / "Applications" / date_folder / folder_slug
     job_folder.mkdir(parents=True, exist_ok=True)
     application.folder_path = str(job_folder)
@@ -445,7 +445,7 @@ def generate_application_bundle(
     diff_json["resume_variant"] = ats_eval.variant
     diff_json["ats_score"] = ats_eval.score
     application.tailoring_diff_json = diff_json
-    diff_slug = sanitize_segment(f"Resume_Diff_{company.name}_{job.title}", max_length=90)
+    diff_slug = sanitize_segment(f"Resume_Diff_{company.name}_{job.title}", max_length=45)
     diff_path = non_overwriting_path(job_folder / f"{diff_slug}.json")
     diff_path.write_text(json.dumps(diff_json, indent=2, ensure_ascii=False), encoding="utf-8")
     _register_document(db, application.id, DocumentKind.RESUME_DIFF, diff_path)

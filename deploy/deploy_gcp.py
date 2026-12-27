@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 BACKEND = ROOT / "backend"
 FRONTEND = ROOT / "frontend"
 PROJECT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
@@ -77,6 +77,8 @@ def parse_env_file(path: Path) -> dict[str, str]:
             value = parsed[0] if parsed else ""
         else:
             value = re.split(r"\s+#", raw_value, maxsplit=1)[0].strip()
+            if value.startswith("#"):
+                value = ""
         values[key] = value
     return values
 
@@ -614,7 +616,7 @@ def configured_secret_values(
 ) -> tuple[dict[str, str], dict[str, str]]:
     env_secrets: dict[str, str] = {}
     env_bundle_secret = secret_name(config, "ENV_SECRETS", "jobpilot-env-secrets")
-    file_secrets: dict[str, str] = {"/app/secrets/secrets.txt": env_bundle_secret}
+    file_secrets: dict[str, str] = {"/app/env/secrets.txt": env_bundle_secret}
 
     token_file = resolve_file_path(config.get("GMAIL_TOKEN_FILE", "").strip())
     mail_provider = config.get("MAIL_PROVIDER", "gmail").strip().lower()
@@ -641,7 +643,7 @@ def publish_secrets(
     file_secrets: dict[str, str],
 ) -> None:
     secrets_path = write_secrets_txt_file(config, api_key)
-    env_bundle_secret = file_secrets["/app/secrets/secrets.txt"]
+    env_bundle_secret = file_secrets["/app/env/secrets.txt"]
     ensure_secret(env_bundle_secret, secrets_path.read_bytes(), project_id)
 
     token_file = resolve_file_path(config.get("GMAIL_TOKEN_FILE", "").strip())
@@ -661,6 +663,86 @@ def publish_secrets(
         )
 
 
+def ensure_state_bucket_and_seed_resume(
+    project_id: str,
+    region: str,
+    runtime_service_account: str,
+    config: dict[str, str],
+) -> str:
+    """Create a private GCS bucket for Master Resume persistence across Cloud Run cold starts."""
+    bucket_name = (
+        config.get("GCS_STATE_BUCKET", "").strip()
+        or f"{project_id}-jobpilot-state"
+    )
+    bucket_uri = f"gs://{bucket_name}"
+    describe = run(
+        ["gcloud", "storage", "buckets", "describe", bucket_uri, f"--project={project_id}"],
+        capture_output=True,
+        allow_failure=True,
+    )
+    if describe.returncode:
+        gcloud(
+            "storage",
+            "buckets",
+            "create",
+            bucket_uri,
+            f"--location={region}",
+            "--uniform-bucket-level-access",
+            "--public-access-prevention",
+            f"--project={project_id}",
+            "--quiet",
+        )
+    gcloud(
+        "storage",
+        "buckets",
+        "add-iam-policy-binding",
+        bucket_uri,
+        f"--member=serviceAccount:{runtime_service_account}",
+        "--role=roles/storage.objectAdmin",
+        f"--project={project_id}",
+        "--quiet",
+    )
+
+    master_dir = BACKEND / "data" / "Applications" / "Master"
+    resumes = sorted(
+        (
+            p
+            for p in master_dir.glob("Base_Resume_*")
+            if p.is_file() and p.suffix.lower() in {".pdf", ".docx", ".txt", ".md"}
+        ),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if resumes:
+        latest_resume = resumes[0]
+        print(f"Syncing local Master Resume ({latest_resume.name}) to private {bucket_uri}...")
+        gcloud(
+            "storage",
+            "cp",
+            str(latest_resume),
+            f"{bucket_uri}/master_resume/latest.bin",
+            f"--project={project_id}",
+            "--quiet",
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", encoding="utf-8", delete=False
+        ) as tmp:
+            json.dump({"filename": latest_resume.name}, tmp)
+            meta_tmp = Path(tmp.name)
+        try:
+            gcloud(
+                "storage",
+                "cp",
+                str(meta_tmp),
+                f"{bucket_uri}/master_resume/latest.json",
+                f"--project={project_id}",
+                "--quiet",
+            )
+        finally:
+            meta_tmp.unlink(missing_ok=True)
+    return bucket_name
+
+
 def base_environment(
     config: dict[str, str],
     project_id: str,
@@ -669,6 +751,7 @@ def base_environment(
     job_name: str,
     scheduler_name: str,
     frontend_origin: str,
+    state_bucket: str = "",
 ) -> dict[str, str]:
     environment = {
         "APP_ENV": "production",
@@ -679,7 +762,9 @@ def base_environment(
         "GCP_RUN_JOB_NAME": job_name,
         "GCP_SCHEDULER_JOB_NAME": scheduler_name,
         "GCP_ENV_SECRET_NAME": secret_name(config, "ENV_SECRETS", "jobpilot-env-secrets"),
-        "ENV_SECRETS_FILE": "/app/secrets/secrets.txt",
+        "GCS_STATE_BUCKET": state_bucket,
+        "ENV_SECRETS_FILE": "/app/env/secrets.txt",
+        "GMAIL_TOKEN_FILE": "/app/secrets/gmail_token.json",
         "FRONTEND_ORIGIN": frontend_origin,
         "TZ": config.get("TZ", "Asia/Kolkata"),
         "DATA_DIR": "/tmp/jobpilot-data",
@@ -724,6 +809,8 @@ def deploy_backend_service(
     runtime_service_account: str,
     environment: dict[str, str],
     secret_bindings: str,
+    *,
+    max_instances: int = 3,
 ) -> None:
     print(f"Deploying backend API Cloud Run service {service_name}...")
     gcloud(
@@ -739,7 +826,7 @@ def deploy_backend_service(
         "--memory=2Gi",
         "--cpu=1",
         "--timeout=3600",
-        "--max-instances=3",
+        f"--max-instances={max_instances}",
         f"--service-account={runtime_service_account}",
         f"--set-env-vars={env_flag(environment)}",
         f"--set-secrets={secret_bindings}",
@@ -1204,6 +1291,12 @@ def main() -> int:
         env_secrets,
         file_secrets,
     )
+    state_bucket = ensure_state_bucket_and_seed_resume(
+        project_id,
+        region,
+        runtime_sa,
+        config,
+    )
     bindings = cloud_run_secret_bindings(env_secrets, file_secrets)
     image_suffix = f":{image_tag}"
     backend_image = f"{artifact_root}/backend{image_suffix}"
@@ -1218,7 +1311,9 @@ def main() -> int:
         job_name,
         scheduler_name,
         "http://localhost:5173",
+        state_bucket,
     )
+    is_sqlite = config.get("DATABASE_URL", "sqlite:///").strip().lower().startswith("sqlite")
     deploy_backend_service(
         project_id,
         region,
@@ -1227,6 +1322,7 @@ def main() -> int:
         runtime_sa,
         initial_environment,
         bindings,
+        max_instances=1 if is_sqlite else 3,
     )
     backend_url = get_url(backend_service, project_id, region)
 
@@ -1253,6 +1349,7 @@ def main() -> int:
         job_name,
         scheduler_name,
         frontend_url,
+        state_bucket,
     )
     deploy_run_job(
         project_id,

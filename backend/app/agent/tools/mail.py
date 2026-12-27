@@ -8,6 +8,7 @@ import imaplib
 import logging
 import mimetypes
 import smtplib
+import sys
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -219,8 +220,9 @@ class LocalDraftEmailProvider(EmailProvider):
 class GmailEmailProvider(EmailProvider):
     """Gmail API OAuth2 provider using the least-privilege compose scope for sending."""
 
-    def __init__(self, token_file: Path) -> None:
+    def __init__(self, token_file: Path, *, verify_refresh: bool = True) -> None:
         self._token_file = token_file
+        self._verify_refresh = verify_refresh
         self._service: Any = None
         self._credentials: Any = None
 
@@ -252,7 +254,15 @@ class GmailEmailProvider(EmailProvider):
     def verify_access(self) -> bool:
         try:
             credentials = self._get_credentials()
-            return bool(credentials.valid or credentials.refresh_token)
+            if credentials.valid:
+                return True
+            if not credentials.refresh_token:
+                return False
+            if self._verify_refresh:
+                from google.auth.transport.requests import Request as GoogleAuthRequest
+
+                credentials.refresh(GoogleAuthRequest())
+            return bool(credentials.valid or not self._verify_refresh)
         except Exception as exc:
             logger.warning("Gmail verification failed: %s", exc)
             return False
@@ -466,25 +476,68 @@ def _outlook_com_session(allow_dispatch: bool = True) -> Iterator[Any]:
 
 
 def get_outlook_health() -> dict[str, Any]:
-    """Diagnostic health check for local Microsoft Outlook COM + MAPI Inbox access."""
+    """Diagnostic health check for local Microsoft Outlook COM + MAPI live account session.
+
+    Never stores or reads Outlook passwords; only inspects the active signed-in MAPI profile.
+    """
     try:
         with _outlook_com_session() as outlook:
             namespace = outlook.GetNamespace("MAPI")
             inbox = namespace.GetDefaultFolder(6)  # 6 = olFolderInbox
+            drafts_count = 0
+            try:
+                drafts = namespace.GetDefaultFolder(16)  # 16 = olFolderDrafts
+                drafts_count = int(getattr(drafts.Items, "Count", 0))
+            except Exception:
+                drafts_count = 0
+
             user_name = ""
             try:
                 user_name = str(namespace.CurrentUser.Name or "")
             except Exception:
                 user_name = ""
+
+            accounts_list: list[dict[str, str]] = []
+            primary_email = ""
+            try:
+                accounts = namespace.Accounts
+                count = int(getattr(accounts, "Count", 0))
+                for idx in range(1, count + 1):
+                    acc = accounts.Item(idx)
+                    smtp = str(getattr(acc, "SmtpAddress", "") or "").strip()
+                    disp = str(getattr(acc, "DisplayName", "") or smtp).strip()
+                    accounts_list.append({"display_name": disp, "email": smtp})
+                    if not primary_email and smtp:
+                        primary_email = smtp
+            except Exception:
+                pass
+
+            logged_in = bool(primary_email or user_name)
             return {
-                "status": "healthy",
+                "status": "healthy" if logged_in else "Needs_Manual_Review",
                 "outlook_running": True,
-                "user_email": user_name,
+                "logged_in": logged_in,
+                "account_name": user_name or (accounts_list[0]["display_name"] if accounts_list else ""),
+                "account_email": primary_email,
+                "user_email": primary_email or user_name,
                 "inbox_count": int(getattr(inbox.Items, "Count", 0)),
+                "drafts_count": drafts_count,
+                "accounts": accounts_list,
             }
     except Exception as exc:
         logger.warning("Outlook health check failed: %s", exc)
-        return {"status": "error", "outlook_running": False, "message": str(exc)}
+        return {
+            "status": "error",
+            "outlook_running": False,
+            "logged_in": False,
+            "account_name": "",
+            "account_email": "",
+            "user_email": "",
+            "inbox_count": 0,
+            "drafts_count": 0,
+            "accounts": [],
+            "message": str(exc),
+        }
 
 
 def initialize_outlook(launch: bool = True) -> dict[str, Any]:
@@ -788,6 +841,15 @@ async def send_smtp_via_fastapi_mail(
 
 def build_email_provider(settings: Settings) -> EmailProvider:
     """Build configured EmailProvider with Outlook COM / Gmail / IMAP + local draft fallback."""
+    verify_live = settings.app_env != "test"
+    gmail_tok = settings.effective_gmail_token_file
+    if (
+        sys.platform != "win32"
+        and settings.mail_provider == "outlook"
+        and gmail_tok.exists()
+        and GmailEmailProvider(gmail_tok, verify_refresh=verify_live).verify_access()
+    ):
+        return GmailEmailProvider(gmail_tok, verify_refresh=verify_live)
     if settings.mail_provider == "outlook":
         fallback = (
             ImapSmtpEmailProvider(
@@ -800,8 +862,8 @@ def build_email_provider(settings: Settings) -> EmailProvider:
             else None
         )
         return OutlookComProvider(fallback_smtp=fallback)
-    if settings.mail_provider == "gmail" and settings.gmail_token_file.exists():
-        return GmailEmailProvider(settings.gmail_token_file)
+    if settings.mail_provider == "gmail" and gmail_tok.exists():
+        return GmailEmailProvider(gmail_tok, verify_refresh=verify_live)
     if (
         settings.mail_provider == "imap"
         and settings.smtp_host

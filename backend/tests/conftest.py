@@ -24,6 +24,8 @@ def test_settings(tmp_path: Path) -> Settings:
         database_url=f"sqlite:///{db_file.as_posix()}",
         gemini_api_key=SecretStr("fake-gemini-key"),
         gemini_model="gemini-test",
+        gmail_credentials_file=tmp_path / "secrets" / "gmail_credentials.json",
+        gmail_token_file=tmp_path / "secrets" / "gmail_token.json",
         data_dir=data_dir,
         send_mode="DRAFT_ONLY",
     )

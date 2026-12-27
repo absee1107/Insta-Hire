@@ -228,3 +228,67 @@ def test_task29_gmail_send_includes_resume_and_cover_attachments(tmp_path: Path)
         "Resume.docx",
         "Cover.docx",
     }
+
+
+def test_task29_upload_gmail_token_validates_scope_and_enables_automation(tmp_path: Path) -> None:
+    import json
+
+    app = _test_app(tmp_path)
+    headers = {"X-API-Key": "automation-key"}
+    with TestClient(app) as client:
+        bad_scope = {
+            "token": "ya29.test",
+            "refresh_token": "1//test-refresh",
+            "client_id": "cid.apps.googleusercontent.com",
+            "client_secret": "csec",
+            "scopes": ["https://www.googleapis.com/auth/userinfo.email"],
+        }
+        r_bad = client.post(
+            "/api/v1/automation/gmail-token",
+            headers=headers,
+            files={"file": ("gmail_token.json", json.dumps(bad_scope).encode(), "application/json")},
+        )
+        assert r_bad.status_code == 400
+
+        good_token = {
+            "token": "ya29.test",
+            "refresh_token": "1//test-refresh",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "client_id": "cid.apps.googleusercontent.com",
+            "client_secret": "csec",
+            "scopes": ["https://www.googleapis.com/auth/gmail.compose"],
+        }
+        r_ok = client.post(
+            "/api/v1/automation/gmail-token",
+            headers=headers,
+            files={"file": ("gmail_token.json", json.dumps(good_token).encode(), "application/json")},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["gmail_configured"] is True
+
+        status_resp = client.get("/api/v1/automation", headers=headers)
+        assert status_resp.status_code == 200
+        assert status_resp.json()["gmail_configured"] is True
+
+
+def test_gmail_verify_access_returns_false_when_live_refresh_fails(tmp_path: Path) -> None:
+    import json
+
+    tok = tmp_path / "gmail_token.json"
+    tok.write_text(
+        json.dumps(
+            {
+                "token": "bad",
+                "refresh_token": "1//bad",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "client_id": "missing.apps.googleusercontent.com",
+                "client_secret": "bad",
+                "scopes": ["https://www.googleapis.com/auth/gmail.compose"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    provider = GmailEmailProvider(tok, verify_refresh=True)
+    with patch("google.auth.transport.requests.Request", return_value=object()):
+        with patch("google.oauth2.credentials.Credentials.refresh", side_effect=RuntimeError("invalid_client")):
+            assert provider.verify_access() is False

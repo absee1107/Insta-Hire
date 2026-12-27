@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 import traceback
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
@@ -14,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.tools.excel import sync_to_excel
 from app.agent.tools.mail import (
+    MailDispatchResult,
     build_email_provider,
     create_outlook_draft,
     is_allowed_smtp_recipient,
@@ -34,6 +37,7 @@ from app.models import (
     Document,
     DocumentKind,
     Email,
+    EmailAccount,
     EmailDirection,
     EmailStatus,
     Job,
@@ -54,6 +58,7 @@ from app.services.contact_discovery import (
 )
 from app.services.facts_ledger import get_active_ledger
 from app.services.llm_client import build_llm_client
+from app.services.token_crypto import decrypt_token_payload
 from app.services.tailoring import (
     build_application_email_text,
     generate_application_bundle,
@@ -418,7 +423,7 @@ def _prepare_job_outreach_context(
             email_confidence=discovered.confidence if discovered else None,
         )
         db.add(app_row)
-        db.flush()
+        db.commit()
     else:
         contact = db.get(Contact, app_row.contact_id) if app_row.contact_id else None
 
@@ -446,6 +451,7 @@ def _prepare_job_outreach_context(
             app_row.email_source = "manual_entry"
             app_row.source_email_url = None
             app_row.email_confidence = ConfidenceLevel.NONE
+            db.commit()
 
     docs = db.execute(select(Document).where(Document.application_id == app_row.id)).scalars().all()
     resume_doc = _find_doc(docs, DocumentKind.RESUME_DOCX, settings.data_dir)
@@ -594,7 +600,8 @@ def create_job_outlook_draft(
             },
         ) from exc
 
-    if not res.success and res.error and settings.mail_provider == "outlook":
+    eml_path_str = ""
+    if not res.success and sys.platform == "win32" and settings.mail_provider == "outlook":
         logger.error("[OUTLOOK COM ERROR] job_id=%s err=%s", job_id, res.error)
         raise HTTPException(
             status_code=400,
@@ -605,7 +612,50 @@ def create_job_outlook_draft(
             },
         )
 
-    with change_context(db, changed_by=ChangedBy.CANDIDATE, reason="Opened draft in local Outlook"):
+    if not res.success:
+        # On Linux/Cloud Run, fall back to Gmail Draft (if OAuth configured) or a downloadable .eml draft with attachments
+        from app.agent.tools.mail import GmailEmailProvider, save_email_eml_and_txt
+
+        gmail_tok = settings.effective_gmail_token_file
+        if (
+            (settings.mail_provider == "gmail" or sys.platform != "win32")
+            and gmail_tok.exists()
+        ):
+            profile_for_from: CandidateProfile | None = prep["profile"]  # type: ignore[assignment]
+            gmail_from = (
+                profile_for_from.email
+                if profile_for_from and profile_for_from.email
+                else settings.smtp_user or ""
+            )
+            gmail_res = GmailEmailProvider(
+                gmail_tok, verify_refresh=(settings.app_env != "test")
+            ).create_draft(
+                to_addr=to_email,
+                from_addr=gmail_from,
+                subject=subject,
+                body=body,
+                attachments=attachments,
+            )
+            if gmail_res.success:
+                res = gmail_res
+
+        if not res.success:
+            profile: CandidateProfile | None = prep["profile"]  # type: ignore[assignment]
+            from_addr = (profile.email if profile and profile.email else settings.smtp_user or "")
+            draft_folder = Path(app_row.folder_path) if app_row.folder_path else (settings.applications_dir / "Drafts" / f"job_{job_id}")
+            eml_file, _ = save_email_eml_and_txt(
+                job_folder=draft_folder,
+                base_name="04_Email_Draft_or_Sent",
+                to_addr=to_email,
+                from_addr=from_addr,
+                subject=subject,
+                body=body,
+                attachments=attachments,
+            )
+            eml_path_str = str(eml_file)
+            res = MailDispatchResult(success=False, provider="eml_draft", message_id=f"eml-{job_id}")
+
+    with change_context(db, changed_by=ChangedBy.CANDIDATE, reason="Opened or exported email draft"):
         if email_row is not None:
             email_row.to_addr = to_email
             email_row.subject = subject
@@ -618,7 +668,7 @@ def create_job_outlook_draft(
             ResponseLog(
                 application_id=app_row.id,
                 event_type="Draft Popup Opened",
-                summary=f"Outlook draft displayed for {to_email} (not sent)",
+                summary=f"Email draft prepared ({res.provider}) for {to_email} (not sent)",
                 old_status=app_row.status.value,
                 new_status="Draft_Popup_Opened",
                 source="Candidate",
@@ -638,10 +688,11 @@ def create_job_outlook_draft(
         "to_addr": to_email,
         "subject": subject,
         "attachments": [str(p) for p in attachments],
+        "eml_path": eml_path_str,
         "message": (
             "Outlook Draft Opened. Please review and send."
             if res.success
-            else f"Draft validated & prepared locally ({res.error or 'Outlook COM unavailable'})."
+            else "Cloud draft prepared! Downloading .eml draft (open it in Outlook/Mail to review & send)."
         ),
     }
 
@@ -724,23 +775,64 @@ async def send_job_via_smtp(
         )
 
     smtp_host = settings.mail_server or settings.smtp_host
+    smtp_port = settings.smtp_port
     smtp_user = settings.mail_username or settings.smtp_user
     smtp_pass = settings.mail_password.get_secret_value() or settings.smtp_pass.get_secret_value()
     from_addr = settings.mail_from or (profile.email if profile and profile.email else smtp_user)
 
-    res = await send_smtp_via_fastapi_mail(
-        to_addr=to_email,
-        subject=subject,
-        html_body=body,
-        attachments=attachments,
-        smtp_host=smtp_host,
-        smtp_port=settings.smtp_port,
-        smtp_user=smtp_user,
-        smtp_pass=smtp_pass,
-        from_addr=from_addr,
-        cc=[user_cfg.default_cc] if user_cfg.default_cc else None,  # type: ignore[attr-defined]
-        bcc=[user_cfg.default_bcc] if user_cfg.default_bcc else None,  # type: ignore[attr-defined]
-    )
+    # Prefer the user's connected encrypted account from Settings -> Email & Account (Gmail first).
+    for acct_id in ("gmail", "outlook_local"):
+        acct = db.get(EmailAccount, acct_id)
+        if acct is not None and acct.status == "Connected" and acct.token_encrypted:
+            try:
+                tok = decrypt_token_payload(
+                    acct.token_encrypted, settings.api_key.get_secret_value()
+                )
+                if tok.get("mode") == "direct_app_password" and tok.get("app_password"):
+                    smtp_host = str(tok["smtp_host"])
+                    smtp_port = int(tok["smtp_port"])
+                    smtp_user = str(tok["email"])
+                    smtp_pass = str(tok["app_password"])
+                    from_addr = str(tok["email"])
+                    break
+            except Exception as exc:
+                logger.warning("Could not decrypt %s credentials for SMTP send: %s", acct_id, exc)
+
+    if not (smtp_host and smtp_user and smtp_pass) and settings.app_env != "test" and sys.platform == "win32":
+        from app.agent.tools.mail import OutlookComProvider, get_outlook_health
+
+        o_health = get_outlook_health()
+        if o_health.get("outlook_running") and o_health.get("logged_in"):
+            res = OutlookComProvider().send_email(
+                to_addr=to_email,
+                from_addr=str(o_health.get("account_email") or from_addr),
+                subject=subject,
+                body=body,
+                attachments=attachments,
+            )
+        else:
+            res = MailDispatchResult(
+                success=False,
+                provider="none",
+                error=(
+                    "No email credentials connected. Open Settings → Email & Account to connect "
+                    "Gmail (App Password) or sign into Local Outlook Desktop."
+                ),
+            )
+    else:
+        res = await send_smtp_via_fastapi_mail(
+            to_addr=to_email,
+            subject=subject,
+            html_body=body,
+            attachments=attachments,
+            smtp_host=smtp_host,
+            smtp_port=smtp_port,
+            smtp_user=smtp_user,
+            smtp_pass=smtp_pass,
+            from_addr=from_addr,
+            cc=[user_cfg.default_cc] if user_cfg.default_cc else None,  # type: ignore[attr-defined]
+            bcc=[user_cfg.default_bcc] if user_cfg.default_bcc else None,  # type: ignore[attr-defined]
+        )
     if not res.success:
         raise HTTPException(
             status_code=400,
@@ -822,3 +914,82 @@ def discard_job_draft(
         db.commit()
     sync_to_excel(db, settings.data_dir)
     return {"status": "Ready_For_Draft", "workflow_stage": "Ready_For_Draft"}
+
+
+@router.post(
+    "/{job_id}/find-contact",
+    summary="Search JD, company website, and public web for verified HR/recruiter email",
+)
+def find_job_contact(
+    job_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict[str, object]:
+    """Discover a real, source-verified recruiter/HR email (never guesses firstname.lastname)."""
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Job not found.", "details": None},
+        )
+    company = db.get(Company, job.company_id)
+    company_name = company.name if company else ""
+    company_domain = (company.domain if company else "") or ""
+
+    query_text = f'"{company_name}" ("hr@" OR "careers@" OR "recruiter" OR "talent acquisition") email'
+    google_search_url = f"https://www.google.com/search?q={quote(query_text)}"
+    if company_domain:
+        site_query = f'site:{company_domain} ("careers" OR "hr" OR "recruiting" OR "contact") email'
+        google_search_url = f"https://www.google.com/search?q={quote(site_query)}"
+
+    discovered = None
+    if company is not None:
+        try:
+            web_search_fn = build_public_contact_search(
+                settings.search_provider,
+                settings.search_api_key.get_secret_value(),
+                settings.google_cse_cx,
+            )
+            discovered = discover_contact_for_job(
+                db,
+                job,
+                company,
+                web_search_fn=web_search_fn,
+                enable_whois=(settings.app_env != "test"),
+            )
+        except Exception as exc:
+            logger.warning("Contact discovery failed for job %s: %s", job_id, exc)
+
+    if discovered is None:
+        return {
+            "found": False,
+            "email": "",
+            "source_type": "",
+            "source_url": "",
+            "confidence": "NONE",
+            "search_url": google_search_url,
+            "message": (
+                f"No public verified HR email found automatically for {company_name}. "
+                "Use the Search Google button to locate a public recruiter address."
+            ),
+        }
+
+    saved = upsert_contact(db, company.id, discovered) if company is not None else None
+    app_row = db.execute(select(Application).where(Application.job_id == job.id).limit(1)).scalar_one_or_none()
+    if app_row is not None and saved is not None:
+        with change_context(db, changed_by=ChangedBy.JOBPILOT, reason="Discovered verified recruiter email"):
+            app_row.contact_id = saved.id
+            app_row.email_source = discovered.source_type
+            app_row.source_email_url = discovered.source_url
+            app_row.email_confidence = discovered.confidence
+            db.commit()
+
+    return {
+        "found": True,
+        "email": discovered.email,
+        "source_type": discovered.source_type,
+        "source_url": discovered.source_url,
+        "confidence": discovered.confidence.value,
+        "search_url": google_search_url,
+        "message": f"Found {discovered.email} ({discovered.source_type}, {discovered.confidence.value}).",
+    }

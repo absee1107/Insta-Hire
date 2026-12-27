@@ -17,7 +17,7 @@ from app.agent.tools.mail import (
     get_outlook_health,
     initialize_outlook,
 )
-from app.api.applications import _to_email_read
+from app.api.applications import _to_email_read, count_emails_sent_today
 from app.api.deps import get_app_settings, get_db, verify_api_key
 from app.config import Settings
 from app.models import (
@@ -202,6 +202,16 @@ def send_email_by_id(
                 },
             )
 
+        if count_emails_sent_today(db) >= settings.max_emails_per_day:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "code": "DAILY_SEND_CAP_REACHED",
+                    "message": f"Daily email send cap ({settings.max_emails_per_day}) reached.",
+                    "details": None,
+                },
+            )
+
         provider = build_email_provider(settings)
         profile = db.execute(select(CandidateProfile).limit(1)).scalar_one_or_none()
         from_addr = profile.email if profile else ""
@@ -301,6 +311,28 @@ def mark_reply_handled(reply_id: int, db: Session = Depends(get_db)) -> dict[str
     log.next_action = "Handled"
     db.commit()
     return {"status": "handled"}
+
+
+@files_router.get("", summary="Download artifact file by path safely")
+def download_file_by_path(
+    path: str,
+    settings: Settings = Depends(get_app_settings),
+) -> FileResponse:
+    """Serve an artifact file inside DATA_DIR by path with traversal protection (used for .eml drafts)."""
+    try:
+        safe_path = resolve_under_base(settings.data_dir, Path(path).resolve())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN_PATH", "message": "Invalid file path.", "details": None},
+        ) from exc
+
+    if not safe_path.exists() or not safe_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "FILE_MISSING", "message": "File missing on disk.", "details": None},
+        )
+    return FileResponse(path=safe_path, filename=safe_path.name)
 
 
 @files_router.get("/{doc_id}", summary="Download artifact file safely")

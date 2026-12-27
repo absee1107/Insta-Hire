@@ -135,6 +135,10 @@ async def upload_resume(
 
     write_master_ledger_file(settings.data_dir, ledger_dict)
 
+    from app.services.gcs_state import sync_master_resume_to_gcs
+
+    sync_master_resume_to_gcs(settings, saved_path, filename)
+
     return ResumeRead(
         id=resume.id,
         file_path=resume.file_path,

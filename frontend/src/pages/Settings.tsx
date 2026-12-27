@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Lock, MailCheck, Plus, ShieldAlert } from "lucide-react";
+import { KeyRound, Lock, MailCheck, Plus, ShieldAlert } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { api } from "../api/client";
+import { api, getStoredApiKey } from "../api/client";
+import { EmailAccountTab } from "../components/EmailAccountTab";
 import { StatusBadge } from "../components/StatusBadge";
 import { useToast } from "../hooks/useToast";
 import type { CandidateProfile, SettingsResponse, UserSearchConfig } from "../types/api";
@@ -10,7 +11,8 @@ import type { CandidateProfile, SettingsResponse, UserSearchConfig } from "../ty
 export function Settings() {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") === "email" ? "email" : "profile";
   const navigate = useNavigate();
   const settingsQuery = useQuery({ queryKey: ["settings"], queryFn: api.getSettings });
 
@@ -145,6 +147,50 @@ export function Settings() {
     return <p className="text-sm text-slate-500">Loading settings...</p>;
   }
 
+  const tabBar = (
+    <div className="inline-flex rounded-lg bg-[#F6F2FC] dark:bg-[#171525] p-1 border border-[#EDE5FA] mb-2">
+      <button
+        type="button"
+        onClick={() => setSearchParams({})}
+        className={`rounded-md px-4 py-1.5 text-xs font-semibold transition ${
+          activeTab === "profile"
+            ? "bg-[#6A00D4] text-white shadow-purple"
+            : "text-[#6B647A] hover:text-[#6A00D4]"
+        }`}
+      >
+        Profile &amp; Pipeline
+      </button>
+      <button
+        type="button"
+        onClick={() => setSearchParams({ tab: "email" })}
+        className={`rounded-md px-4 py-1.5 text-xs font-semibold transition ${
+          activeTab === "email"
+            ? "bg-[#6A00D4] text-white shadow-purple"
+            : "text-[#6B647A] hover:text-[#6A00D4]"
+        }`}
+      >
+        Email &amp; Account
+      </button>
+    </div>
+  );
+
+  if (activeTab === "email") {
+    return (
+      <div className="space-y-4 max-w-4xl">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-[#1F1B2E] dark:text-white">
+            Settings &amp; Email Accounts
+          </h2>
+          <p className="text-sm text-[#6B647A]">
+            Connect Gmail OAuth or verify your active Local Outlook live session.
+          </p>
+        </div>
+        {tabBar}
+        <EmailAccountTab />
+      </div>
+    );
+  }
+
   return (
     <form onSubmit={handleSubmit} className="space-y-6 max-w-4xl">
       <div>
@@ -166,8 +212,20 @@ export function Settings() {
         </p>
       </div>
 
+      {tabBar}
+
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-        <h3 className="text-sm font-semibold">Credential &amp; LLM Status (Server-side from .env, Masked)</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">Credential &amp; LLM Status (Server-side from .env, Masked)</h3>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("jobpilot:open-api-key-modal"))}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#6C5CE7]/40 text-[#6C5CE7] dark:text-[#A29BFE] px-3 py-1 text-xs font-semibold hover:bg-[#F3F0FF] dark:hover:bg-[#29234A] transition"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>{getStoredApiKey() ? "Update API Key" : "Set API Key"}</span>
+          </button>
+        </div>
         <div className="flex flex-wrap gap-4 text-xs">
           <span>
             API Key: <StatusBadge value={settingsQuery.data?.api_key_status} />
@@ -187,6 +245,7 @@ export function Settings() {
         </div>
       </section>
 
+      <fieldset disabled={!canEdit} className="space-y-6 min-w-0">
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
         <h3 className="text-sm font-semibold">Execution &amp; Safety</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
@@ -539,6 +598,7 @@ export function Settings() {
           </div>
         </div>
       </section>
+      </fieldset>
 
       {canEdit ? (
         <button
